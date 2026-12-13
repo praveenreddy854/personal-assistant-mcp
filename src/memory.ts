@@ -58,7 +58,13 @@ export class MemoryService {
       }
       requireThat(extraction.claims.length||source.kind==='form','no_supported_claims','No source-supported facts could be extracted.');
       snapshot=await this.db.withVault(actor,false,async tx=>{
-        const ids=unique(extraction.entities.flatMap(e=>e.existing_id?[e.existing_id]:[])),predicates=unique(extraction.claims.map(c=>canonical(c.predicate)));
+        // The planner accepts known IDs directly as well as extraction-local references.
+        const known=new Set(snapshot.entities.map(e=>e.id));
+        const ids=unique([
+          ...extraction.entities.flatMap(e=>e.existing_id?[e.existing_id]:[]),
+          ...extraction.claims.map(c=>c.subject_ref).filter(id=>known.has(id))
+        ]);
+        const predicates=unique(extraction.claims.map(c=>canonical(c.predicate)));
         const existing=ids.length?await tx.find('claims',{where:{subject_id:ids,predicate:predicates,status:['active','historical']},limit:1001}):[];
         requireThat(existing.length<=1000,'review_scope_too_large','This change affects too many facts; narrow the scope.');
         const entities=ids.length?await tx.find('entities',{where:{id:ids}}):[];

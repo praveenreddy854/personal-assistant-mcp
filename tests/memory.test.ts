@@ -71,6 +71,18 @@ describe('private memory lifecycle',()=>{
     const proposed=await remember('date_of_birth','May 21','Birthday May 21');
     expect(proposed.status).toBe('approval_required');expect(proposed.preview[0].existing[0].id).toBe(original.claim_ids[0]);
   });
+  it('requires approval for a direct subject UUID even when the original is outside the snapshot',async()=>{
+    const original=await remember('date_of_birth','May 12','Birthday May 12');
+    const snapshot=f.memory.snapshot.bind(f.memory);
+    vi.spyOn(f.memory,'snapshot').mockImplementationOnce(async(...args)=>({...await snapshot(...args),claims:[],truncated:true}));
+    const direct=extraction(f.vault,[{subject_ref:f.vault,predicate:'birthday',value:'May 21',quote:'May 21',value_quote:'May 21'}]);
+    direct.entities=[];
+    f.ai.extractions.push(direct);
+    const pending=await f.memory.remember(f.actor,'Birthday May 21',context,randomUUID()) as any;
+    expect(pending.status).toBe('approval_required');
+    expect(pending.preview[0].existing[0].id).toBe(original.claim_ids[0]);
+    expect((await readRows(f,'claims')).map(c=>c.value)).toEqual(['May 12']);
+  });
   it('retains corrected claims but excludes them from ordinary recall',async()=>{
     const old=await remember('date_of_birth','May 12','Birthday May 12');
     const text='Correction: birthday is May 21, not May 12';
