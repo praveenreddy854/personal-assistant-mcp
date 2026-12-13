@@ -12,6 +12,20 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:deploy
+      - name: Build and inspect Azure Functions package
+        run: |
+          npm run package:azure -- --skip-build
+          cd artifacts
+          sha256sum --check personal-memory-azure.zip.sha256
+          unzip -tq personal-memory-azure.zip
+          unzip -Z1 personal-memory-azure.zip > package-files.txt
+          grep -Fx 'dist/server.js' package-files.txt
+          grep -Fx 'host.json' package-files.txt
+          grep -Fx 'node_modules/@modelcontextprotocol/sdk/package.json' package-files.txt
+          if grep -E '^(\.env($|\.)|local\.settings\.json$|tests/|memory\.parameters\.local\.json$)' package-files.txt; then
+            echo 'Unexpected local files in production archive'
+            exit 1
+          fi
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
       - if: failure()
