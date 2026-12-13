@@ -2,6 +2,7 @@ let queueLock=Promise.resolve(),flushPromise=null,lastError=null;
 const locked=fn=>{const result=queueLock.then(fn);queueLock=result.catch(()=>{});return result;};
 const binding=async()=>(await chrome.storage.session.get('binding')).binding;
 const queue=async()=>(await chrome.storage.local.get('pending')).pending??[];
+const belongsTo=(item,state)=>!!state.bindingId&&item.bindingId===state.bindingId&&item.sessionId===state.sessionId;
 async function api(state,path,body){
   const response=await fetch(state.server+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${state.token}`},
     ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(15000)});
@@ -12,11 +13,11 @@ async function flush(){
   flushPromise=(async()=>{
     const state=await binding();if(!state)return;
     while(true){
-      const batch=(await queue()).filter(item=>item.sessionId===state.sessionId).slice(0,100);
+      const batch=(await queue()).filter(item=>belongsTo(item,state)).slice(0,100);
       if(!batch.length)return;
       await api(state,'/api/capture/events',{events:batch.map(item=>item.event)});
       const ids=new Set(batch.map(item=>item.event.event_id));
-      await locked(async()=>{await chrome.storage.local.set({pending:(await queue()).filter(item=>!ids.has(item.event.event_id))});});
+      await locked(async()=>{await chrome.storage.local.set({pending:(await queue()).filter(item=>!belongsTo(item,state)||!ids.has(item.event.event_id))});});
       lastError=null;
     }
   })().catch(error=>{lastError=error.message;}).finally(()=>{flushPromise=null;});
@@ -41,7 +42,7 @@ async function tick(){
     if((await binding())?.bindingId!==state.bindingId)return;
     if(status.forgotten_field_keys?.length){
       const removed=new Set(status.forgotten_field_keys);
-      await locked(async()=>{await chrome.storage.local.set({pending:(await queue()).filter(item=>item.sessionId!==state.sessionId||!removed.has(item.event.field_key))});});
+      await locked(async()=>{await chrome.storage.local.set({pending:(await queue()).filter(item=>!belongsTo(item,state)||!removed.has(item.event.field_key))});});
       const frameIds=await frames(state);
       if(frameIds.length)await chrome.scripting.executeScript({target:{tabId:state.tabId,frameIds},func:(id,keys)=>globalThis.__personalMemoryForgetFields?.(id,keys),args:[state.bindingId,status.forgotten_field_keys]});
     }
@@ -53,7 +54,7 @@ async function tick(){
         return globalThis.__personalMemorySnapshot();
       }});
       await flush();
-      const pending=(await queue()).filter(item=>item.sessionId===state.sessionId).length;
+      const pending=(await queue()).filter(item=>belongsTo(item,state)).length;
       if(!pending&&(await binding())?.bindingId===state.bindingId)await api(state,'/api/capture/checkpoint',{challenge:status.snapshot_challenge,pending_count:0});
     }
   }catch(error){
@@ -72,10 +73,20 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       if(new URL(tab.url).origin!==message.pageOrigin)throw new Error('The active page changed before pairing.');
       const server=new URL(message.server);
       if(server.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(server.hostname))throw new Error('Use an HTTPS memory server.');
-      const response=await fetch(server.origin+'/api/capture/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pairing_code:message.code,page_origin:message.pageOrigin})});
-      const result=await response.json();if(!response.ok)throw new Error(result.message??'Pairing failed.');
-      const state={bindingId:crypto.randomUUID(),server:server.origin,token:result.capture_token,sessionId:result.session_id,pageOrigin:result.page_origin,tabId:message.tabId};
-      await locked(()=>chrome.storage.session.set({binding:state}));await chrome.storage.local.set({server:state.server});
+      // Never send queued data with a replacement credential, even for the same draft.
+      // Check before consuming the one-use pairing code and serialize with event admission.
+      const state=await locked(async()=>{
+        const pending=await queue();
+        if(pending.length&&!message.discardPending)return null;
+        const response=await fetch(server.origin+'/api/capture/pair',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({pairing_code:message.code,page_origin:message.pageOrigin}),signal:AbortSignal.timeout(15000)});
+        const result=await response.json();if(!response.ok)throw new Error(result.message??'Pairing failed.');
+        const next={bindingId:crypto.randomUUID(),server:server.origin,token:result.capture_token,sessionId:result.session_id,pageOrigin:result.page_origin,tabId:message.tabId};
+        await chrome.storage.session.set({binding:next});
+        await chrome.storage.local.set({server:next.server,...(pending.length?{pending:[]}:{})});
+        return next;
+      });
+      if(!state)return {pendingConfirmation:true};
       await inject(state);lastError=null;await chrome.alarms.create('memory-capture',{periodInMinutes:0.5});void tick();
       return {ok:true};
     }
@@ -90,7 +101,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
         if(!state?.bindingId||message.bindingId!==state.bindingId||sender.tab?.id!==state.tabId||new URL(sender.url).origin!==state.pageOrigin)return false;
         if(!Array.isArray(message.events)||message.events.length>100)throw new Error('Invalid field batch.');
         const pending=await queue();if(pending.length+message.events.length>5000)throw new Error('Capture buffer is full. Reconnect before editing more fields.');
-        await chrome.storage.local.set({pending:[...pending,...message.events.map(event=>({sessionId:state.sessionId,event}))]});
+        await chrome.storage.local.set({pending:[...pending,...message.events.map(event=>({bindingId:state.bindingId,sessionId:state.sessionId,event}))]});
         return true;
       });
       if(!queued)return {ignored:true};

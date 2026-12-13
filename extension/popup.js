@@ -4,7 +4,7 @@ async function refresh(){
   if(!byId('server').value) byId('server').value=state.server??'http://localhost:3000';
   byId('status').textContent=state.active?'Capturing paired form':'Not capturing';
   byId('details').textContent=state.error??state.pageOrigin??'Start a form session through your agent to get a pairing code.';
-  byId('pending').textContent=state.pending?`${state.pending} field changes waiting to upload`:'All queued changes uploaded';
+  byId('pending').textContent=state.pending?`${state.pending} field changes waiting to upload`:'No changes waiting to upload';
   byId('stop').hidden=!state.active;
 }
 byId('pair-form').addEventListener('submit',async event=>{
