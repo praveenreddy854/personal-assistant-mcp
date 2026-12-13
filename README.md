@@ -52,20 +52,21 @@ npm run remove-member -- Ravi    # revokes the token on the next request; his me
 
 ## Connect a client
 
-Generate the client packages once with your deployed URL, then commit them:
+Keep real deployment hostnames private. The tracked plugin files are public examples. Generate a local copy in the ignored `artifacts/client-plugins/` directory on each member’s machine. Never commit or publish the generated files.
 
 ```sh
-MEMORY_URL=https://<your-host>/mcp npm run package:plugins
+# Replace the example address privately.
+MEMORY_URL=https://your-host.example/mcp npm run package:plugins
 ```
 
-Each member then sets their token in their shell profile (`export MEMORY_TOKEN=<token>`) and installs for their tool. Tokens are never written into these files.
+Set `MEMORY_TOKEN` in the client’s private environment before launching it. Run these commands from the repository root. The generator writes no token values.
 
 | Tool | Install |
 |---|---|
-| Claude Code | `claude plugin marketplace add <owner>/<repo>`, then `claude plugin install personal-memory@personal-memory-marketplace` |
-| Codex | `sh plugins/codex/install.sh` (or copy `plugins/codex/config.toml` into `~/.codex/config.toml`) |
-| GitHub Copilot CLI | `copilot plugin install <owner>/<repo>:plugins/copilot` |
-| Gemini CLI | `gemini extensions install https://github.com/<owner>/<repo>` (prompts for the token and keeps it in the system keychain) |
+| Claude Code | `claude plugin marketplace add ./artifacts/client-plugins`, then `claude plugin install personal-memory@personal-memory-marketplace` |
+| Codex | `sh artifacts/client-plugins/plugins/codex/install.sh` (or copy `artifacts/client-plugins/plugins/codex/config.toml` into `~/.codex/config.toml`) |
+| GitHub Copilot CLI | `copilot plugin install ./artifacts/client-plugins/plugins/copilot` |
+| Gemini CLI | `gemini extensions install ./artifacts/client-plugins` (prompts for the token and keeps it in the system keychain) |
 
 Claude Code and Codex are tested. The Copilot CLI plugin requires Node.js 22+ on PATH. Its bundled stdio bridge reads `MEMORY_TOKEN` at startup and forwards requests to the configured stateless `/mcp` endpoint. Set the variable before launching Copilot. The bridge has an SDK integration test. Live Copilot and Gemini CLI installs still need verification, including Gemini’s header expansion.
 

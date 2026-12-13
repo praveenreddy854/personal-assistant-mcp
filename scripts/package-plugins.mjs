@@ -3,7 +3,6 @@
 // Each family member sets MEMORY_TOKEN to their own token; tokens are never written to files.
 import { mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // Parse instead of pattern-matching: "http://localhost:x@evil.example/mcp" must not pass as localhost.
 let parsed;
@@ -14,6 +13,8 @@ if (!/^[a-z0-9.-]+$/.test(parsed.hostname) || !/^\d*$/.test(parsed.port)) throw 
 const local = ['localhost', '127.0.0.1'].includes(parsed.hostname);
 if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) throw new Error('MEMORY_URL must use HTTPS outside localhost');
 const url = parsed.href;
+// Preserve the public templates. Deployment-specific output stays under the ignored artifacts directory.
+const output = resolve('artifacts', 'client-plugins');
 
 const name = 'personal-memory', version = '0.1.0', description = 'Shared family memory over MCP';
 const owner = { name: 'Personal Memory' };
@@ -38,17 +39,15 @@ const files = {
 };
 
 for (const [path, body] of Object.entries(files)) {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, JSON.stringify(body, null, 2) + '\n');
+  await mkdir(dirname(resolve(output, path)), { recursive: true });
+  await writeFile(resolve(output, path), JSON.stringify(body, null, 2) + '\n');
 }
-// Include the standalone bridge when generating packages outside the source tree.
 const bridge = new URL('../plugins/copilot/bridge.mjs', import.meta.url);
-if (resolve('plugins/copilot/bridge.mjs') !== fileURLToPath(bridge))
-  await writeFile('plugins/copilot/bridge.mjs', await readFile(bridge));
+await writeFile(resolve(output, 'plugins/copilot/bridge.mjs'), await readFile(bridge));
 
 // Codex: plain config, since the Codex plugin manifest format is not documented.
-await mkdir('plugins/codex', { recursive: true });
-await writeFile('plugins/codex/config.toml', `[mcp_servers.personal_memory]\nurl = ${JSON.stringify(url)}\nbearer_token_env_var = "MEMORY_TOKEN"\n`);
-await writeFile('plugins/codex/install.sh', `#!/bin/sh\nset -e\ncodex mcp add personal_memory --url '${url}' --bearer-token-env-var MEMORY_TOKEN\n`);
-await chmod('plugins/codex/install.sh', 0o755);
-console.log(`Wrote Claude Code, Copilot, Codex and Gemini packaging for ${url}`);
+await mkdir(resolve(output, 'plugins/codex'), { recursive: true });
+await writeFile(resolve(output, 'plugins/codex/config.toml'), `[mcp_servers.personal_memory]\nurl = ${JSON.stringify(url)}\nbearer_token_env_var = "MEMORY_TOKEN"\n`);
+await writeFile(resolve(output, 'plugins/codex/install.sh'), `#!/bin/sh\nset -e\ncodex mcp add personal_memory --url '${url}' --bearer-token-env-var MEMORY_TOKEN\n`);
+await chmod(resolve(output, 'plugins/codex/install.sh'), 0o755);
+console.log('Wrote private client packages to artifacts/client-plugins.');
