@@ -30,3 +30,30 @@ jobs:
       - run: npm run test:browser
       - if: failure()
         run: docker logs personal-memory-cosmos
+  client-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Compile Azure infrastructure and verify token mode
+        run: |
+          az bicep build --file infra/main.bicep --outfile "$RUNNER_TEMP/memory.json"
+          jq -e '.parameters.authMode.allowedValues | index("token") != null' "$RUNNER_TEMP/memory.json"
+          jq -e '.resources[] | select(.type == "Microsoft.Web/sites/config") | .properties.AUTH_MODE == "[parameters(\u0027authMode\u0027)]"' "$RUNNER_TEMP/memory.json"
+      - name: Generate isolated client packages
+        run: MEMORY_URL=https://memory.example/mcp npm run package:plugins
+      - name: Install generated plugin in an isolated Copilot CLI home
+        env:
+          COPILOT_AUTO_UPDATE: 'false'
+        run: |
+          export COPILOT_HOME="$RUNNER_TEMP/copilot"
+          npx --yes --package=@github/copilot@1.0.125 copilot plugin install ./artifacts/client-plugins/plugins/copilot
+          npx --yes --package=@github/copilot@1.0.125 copilot plugin list | grep -F personal-memory
+      - name: Validate generated extension with Gemini CLI
+        run: npx --yes --package=@google/gemini-cli@0.73.0 gemini extensions validate ./artifacts/client-plugins
