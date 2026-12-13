@@ -1,5 +1,5 @@
 import { beforeAll,afterAll,beforeEach,afterEach,describe,it,expect,vi } from 'vitest';
-import type { Database } from '../src/db.js';
+import { Tx,type Database } from '../src/db.js';
 import { randomUUID } from 'node:crypto';
 import { context,extraction,fixture,setupDatabase,rows as readRows } from './helpers.js';
 import { redact } from '../src/memory.js';
@@ -162,6 +162,22 @@ describe('private memory lifecycle',()=>{
     expect(source.text).toContain('Engineer');expect(source.text).not.toContain('May 12');expect(source.redacted).toBe(true);
     const evidence=(await readRows(f,'claim_evidence'));
     expect(evidence.map(e=>({quote:e.quote}))).toEqual([{quote:'My occupation is Engineer.'}]);
+  });
+  it('retries an authorized vault read without paying for a second embedding',async()=>{
+    const saved=await remember('occupation','Engineer','Occupation Engineer');
+    const embed=f.ai.embed.bind(f.ai);
+    const vector=vi.spyOn(f.ai,'embed').mockImplementationOnce(async text=>{
+      // Change the head ETag after authorization and before the read finishes.
+      await admin.withVault(f.actor,true,tx=>admin.bump(tx));
+      return embed(text);
+    });
+    const search=vi.spyOn(Tx.prototype,'semantic');
+    try{
+      const result=await f.memory.recall(f.actor,'What is my occupation?',2);
+      expect(result.claims).toMatchObject([{id:saved.claim_ids[0],value:'Engineer'}]);
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(vector).toHaveBeenCalledTimes(1);
+    }finally{search.mockRestore();vector.mockRestore();}
   });
   it('does not emit a stale AI answer after memory changes during generation',async()=>{
     await remember('name','Alex','Name Alex');
