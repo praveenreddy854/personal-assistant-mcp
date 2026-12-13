@@ -87,3 +87,20 @@ it('can discard an unclassified draft only after scoped chat approval',async()=>
   await expect(f.forms.get(f.actor,session.session_id)).rejects.toMatchObject({code:'not_found'});
   expect((await rows(f,'form_revisions')).length).toBe(0);
 });
+
+it('revokes single-owner capture immediately and fences a prepared source across re-pairing',async()=>{
+  const session=await paired(),id=session.session_id;
+  await f.forms.capture(session.capture_token,{events:[event('Alex')]});
+  await f.forms.finalize(f.actor,id,context,randomUUID());
+  await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+  const revision=(await f.forms.get(f.actor,id)).session.revision;
+  const again=await f.forms.pairAgain(f.actor,id);
+  await expect(f.forms.status(session.capture_token)).rejects.toMatchObject({code:'invalid_capture_secret'});
+  const replacement=await f.forms.pair(again.pairing_code,'https://forms.example');
+  await expect(f.db.withVault(f.actor,false,tx=>f.memory.checkForm(tx,{
+    kind:'form',text:'Alex',context,form_session_id:id,form_revision:revision
+  }))).rejects.toMatchObject({code:'stale_form'});
+  expect(await f.forms.finalize(f.actor,id,context,randomUUID())).toMatchObject({status:'awaiting_final_snapshot'});
+  expect((await f.forms.status(replacement.capture_token)).snapshot_challenge).toBeTruthy();
+  expect(f.ai.extractCalls).toBe(0);
+});
