@@ -17,8 +17,13 @@ byId('pair-form').addEventListener('submit',async event=>{
     if(!['http:','https:'].includes(page.protocol)) throw new Error('Open a supported website form in the active tab.');
     const permissions={origins:[`${server.origin}/*`,`${page.origin}/*`]};
     if(!await chrome.permissions.contains(permissions) && !await chrome.permissions.request(permissions)) throw new Error('Website access was not granted.');
-    const result=await chrome.runtime.sendMessage({type:'capture:start',server:server.origin,code:byId('code').value.trim(),tabId:tab.id,pageOrigin:page.origin});
-    if(result.error) throw new Error(result.error);
+    const request={type:'capture:start',server:server.origin,code:byId('code').value.trim(),tabId:tab.id,pageOrigin:page.origin};
+    let result=await chrome.runtime.sendMessage(request);
+    if(result?.pendingConfirmation){
+      if(!confirm('Some edits from the previous pairing have not uploaded. Discard them and scan the current form again? Cancel to keep the edits and pairing code.'))return;
+      result=await chrome.runtime.sendMessage({...request,discardPending:true});
+    }
+    if(!result?.ok)throw new Error(result?.error??'Pairing did not complete.');
     byId('code').value='';await refresh();
   }catch(error){byId('status').textContent='Capture did not start';byId('details').textContent=error.message;}
   finally{byId('start').disabled=false;}
