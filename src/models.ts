@@ -50,7 +50,7 @@ export interface MemoryAI {
   extract(text: string, context: Context, snapshot: Snapshot): Promise<Extraction>;
   embed(text: string): Promise<number[]>;
   embedMany(texts: string[]): Promise<number[][]>;
-  answer(question: string, level: number, records: unknown[]): Promise<Answer>;
+  answer(question: string, level: number, records: unknown[], asOf?: string): Promise<Answer>;
 }
 export const FieldSchema = z.object({
   event_id: z.uuid(), device_id: z.uuid(), sequence: z.number().int().nonnegative(),

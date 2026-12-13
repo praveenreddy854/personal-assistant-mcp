@@ -362,7 +362,7 @@ export class MemoryService {
       return {claims:combined,evidence:evidence.map(e=>({claim_id:e.claim_id,source_id:e.source_id,quote:e.quote,relation:e.relation,kind:e.kind,recorded_at:e.recorded_at,redacted:e.redacted})) as Evidence[],entities:markSelf(tx,entities).map(e=>({id:e.id,kind:e.kind,name:e.name,is_self:Boolean(e.is_self)})),truncated,revision:tx.revision};
     });
     if(!records.claims.length)return {answer:'I do not have remembered information supporting an answer.',claims:[],evidence:[],missing_information:[question],conflicts:[],level,truncated:false};
-    const answer=await this.ai.answer(question,level,[records]);
+    const answer=await this.ai.answer(question,level,[records],options.as_of);
     await this.db.withVault(actor,false,async tx=>requireThat(tx.revision===records.revision,'concurrent_change','Memory changed while preparing the answer. Retry recall.',409));
     const known=new Set(records.claims.map(c=>c.id));requireThat(answer.used_claim_ids.every(id=>known.has(id)),'invalid_citation','The answer cited an unavailable memory.',503);
     requireThat(answer.used_claim_ids.length||answer.missing_information.length,'ungrounded_answer','The answer needs supporting claims or missing-information gaps.',503);
