@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { MemoryService } from './memory.js';
 import { Database } from './db.js';
@@ -10,16 +11,38 @@ export const ReceiptSchema=z.object({
 });
 export type Receipt=z.infer<typeof ReceiptSchema>;
 
-/** After a restore, revoke restored family-vault secrets even when no receipt touched that vault. */
-export async function invalidateRestoredFamilyVault(db:Database) {
-  const family=await db.read(db.directory,'family','family');if(!family)return false;
+async function vaultIds(db:Database){
+  // Include inactive vaults and vaults with no remaining directory entry.
+  const heads=await db.container.items.query<{vault_id:string}>("SELECT c.vault_id FROM c WHERE c.id='vault'").fetchAll();
+  return heads.resources.map(row=>row.vault_id);
+}
+
+export async function exportReceipts(db:Database,path:string){
+  const receipts:Receipt[]=[];
+  for(const vault of await vaultIds(db)){
+    const rows=await db.withVaultId(vault,false,tx=>tx.find('deletion_receipts'),undefined,true);
+    receipts.push(...z.array(ReceiptSchema).parse(rows));
+  }
+  // Exclusive creation preserves prior generations even if this run is interrupted.
+  await writeFile(path,JSON.stringify(receipts,null,2),{mode:0o600,flag:'wx'});
+  return receipts.length;
+}
+
+/** A backup cannot attest to current membership. Reissue tokens after replay. */
+export async function resetRestoredAccess(db:Database){
+  const removed=await db.revokeRestoredGrants();
   const memory=new MemoryService(db,{} as MemoryAI,'restore-does-not-call-models');
-  await db.withVaultId(family.vault_id,true,async tx=>{
-    await memory.invalidateCopies(tx);
-    for(const session of await tx.find('form_sessions'))await tx.set('form_sessions',session.id,{pair_hash:null,capture_hash:null,checkpoint_revision:null,snapshot_challenge:null});
-    await db.bump(tx);
-  },undefined,true);
-  return true;
+  for(const vault of await vaultIds(db)){
+    await db.withVaultId(vault,true,async tx=>{
+      await memory.invalidateCopies(tx);
+      for(const session of await tx.find('form_sessions',{where:{status:'draft'}})){
+        await tx.set('form_sessions',session.id,{pair_hash:null,capture_hash:null,checkpoint_revision:null,
+          checkpoint_at:null,snapshot_challenge:null,revision:session.revision+1});
+      }
+      await db.bump(tx);
+    },undefined,true);
+  }
+  return removed;
 }
 
 /** Administrative replay: disable serving until every receipt has been reapplied. */

@@ -320,7 +320,7 @@ This process saves drafts and final supported facts without submitting the websi
 
 7. For a restore rehearsal, use an isolated test restore and follow [the restore runbook](restore.md), keeping serving paused until receipts are replayed and verified. Never restore over the live database merely to test this checklist.
 
-Online devices synchronize queue deletion; offline devices do so on their next connection. Cosmos backup expiry, third-party website copies and already-delivered chat messages have separate boundaries. Export after future deletions too; no independent archive destination or scheduled export is provisioned by this repository.
+Online devices synchronize queue deletion; offline devices do so on their next connection. Cosmos backup expiry, third-party website copies and already-delivered chat messages have separate boundaries. Choose a fresh export path after each deletion; no independent archive destination or scheduled export is provisioned by this repository.
 
 ## 11. Finish the pilot and keep a private readiness record
 

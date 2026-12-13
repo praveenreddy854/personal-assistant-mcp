@@ -206,12 +206,10 @@ export class Database {
     for(const row of rows.resources)await this.directory.item(row.id,row.id).delete();
     return rows.resources.length;
   }
-  /** Current family token grants, exported with deletion receipts so a restore can't revive removed members. */
-  async memberGrants(){return (await this.directory.items.query<{id:string}>('SELECT c.id FROM c WHERE IS_DEFINED(c.self_id)').fetchAll()).resources.map(r=>r.id);}
-  async pruneGrants(keep:string[]){
-    const allowed=new Set(keep),removed=(await this.memberGrants()).filter(id=>!allowed.has(id));
-    for(const id of removed)await this.directory.item(id,id).delete();
-    return removed.length;
+  async revokeRestoredGrants(){
+    const grants=await this.directory.items.query<{id:string}>('SELECT c.id FROM c WHERE IS_DEFINED(c.self_id)').fetchAll();
+    for(const {id} of grants.resources)await this.directory.item(id,id).delete();
+    return grants.resources.length;
   }
   async bump(tx:Tx){tx.revision++;}
   async withSessionSecret<T>(secret:string,pair:boolean,run:(tx:Tx,session:any)=>Promise<T>){
