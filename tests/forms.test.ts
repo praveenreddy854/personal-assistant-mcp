@@ -143,9 +143,15 @@ it('makes a forget approval stale if a draft field is added or changed after pre
   expect(second.preview.fields_including_revisions).toMatchObject([{session_id:session.session_id,label:'DOB',revision:1}]);
   await f.forms.capture(session.capture_token,{events:[event('May 21',2,'DOB')]});
   await expect(approve(second)).rejects.toMatchObject({code:'stale_proposal'});
-  expect(await rows(f,'form_revisions')).toHaveLength(2);
+  const third=await preview();
+  const sameValue=event('May 21',3,'DOB');
+  await f.forms.capture(session.capture_token,{events:[sameValue]});
+  await expect(approve(third)).rejects.toMatchObject({code:'stale_proposal'});
+  expect(await rows(f,'form_revisions')).toHaveLength(3);
   expect(await rows(f,'claims')).toHaveLength(1);
-  await approve(await preview());
+  const last=await preview();
+  expect((await f.forms.capture(session.capture_token,{events:[sameValue]})).accepted).toBe(0);
+  await approve(last);
   expect(await rows(f,'form_revisions')).toHaveLength(0);
   expect(JSON.stringify(await rows(f,'deletion_receipts'))).not.toContain('DOB');
 });

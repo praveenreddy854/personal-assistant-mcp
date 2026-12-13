@@ -56,7 +56,9 @@ export class FormService {
       }
       const old=await tx.get('form_fields',id);
       requireThat(!old||event.sequence>Number(old.clocks[event.device_id]??-1),'out_of_order','An older capture event cannot replace newer field data.',409);
-      if(!old||JSON.stringify(old.value)!==JSON.stringify(event.value)||old.label!==event.label)revision++;
+      // Every accepted event creates a deletable revision, even for an unchanged value.
+      // Exact retries returned above do not invalidate a reviewed scope.
+      revision++;
       await tx.put('form_fields',id,{session_id:session.id,field_key:event.field_key,label:event.label,value:event.value,input_type:event.input_type,page_path:event.page_path,origin:event.origin,clocks:{...old?.clocks,[event.device_id]:event.sequence},revision,observed_at:event.observed_at});
       await tx.put('form_revisions',event.event_id,{session_id:session.id,field_key:event.field_key,event_id:event.event_id,device_id:event.device_id,sequence:event.sequence,value:event.value,origin:event.origin,observed_at:event.observed_at});accepted++;
     }
