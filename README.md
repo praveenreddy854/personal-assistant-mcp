@@ -12,7 +12,7 @@ The domain is a graph of entities and evidence-backed claims. Family, health, ed
 - **Forms:** persist draft field revisions immediately. When you say the answers are final, obtain a fresh browser snapshot and promote supported facts. Changes to existing facts still require approval. Finalization never submits a form.
 - **Forget:** remove selected claim lineages, including corrected versions and their known source representations. Purge linked form revisions and prevent queued events or old MCP retries from restoring them. `discard_form` also removes an entire draft/final form and facts that have no other evidence.
 
-Chat approval deliberately trusts the authorized agent to report your actual instruction. It does not provide independent proof of a human action. Each Google identity owns a separate vault; being someone’s relative provides no access.
+Chat approval deliberately trusts the authorized agent to report your actual instruction. It does not provide independent proof of a human action. With OIDC sign-in (`AUTH_MODE=oidc`), each identity owns a separate vault and being someone’s relative provides no access. With family tokens (`AUTH_MODE=token`), every member shares one vault and can read, write, correct and forget everything in it; see [Family sharing](#family-sharing).
 
 ## Run locally
 
@@ -35,6 +35,40 @@ npm run dev
 The local Cosmos emulator listens only on `127.0.0.1:8081` (explorer: `http://127.0.0.1:1234`). `db:start` also works without Docker Compose; `docker compose up -d` is an alternative. Stop the named development container with `npm run db:stop`. The synthetic emulator key is local only. Azure disables account-key authentication and uses managed identity. The emulator does not enforce production RBAC.
 
 Copy `examples/vscode.local.mcp.json` into your editor-managed VS Code MCP configuration and enter your development token when prompted. The matching remote editor example is `examples/vscode.remote.mcp.json`; current native Copilot sessions use the different format in the [launch runbook](docs/launch-runbook.md#github-copilot-in-vs-code). Browser-based remote connectors require the deployed HTTPS endpoint, not your laptop’s localhost URL.
+
+## Family sharing
+
+Set `AUTH_MODE=token` to let family members sign in with personal tokens instead of OAuth. Everyone shares one family vault, and “I/me/my” always means the member who is signed in, so “my birthday is May 3” is saved on that person.
+
+```sh
+npm run add-member -- Ravi       # prints Ravi's token once; send it to him privately
+npm run remove-member -- Ravi    # revokes the token on the next request; his memories stay
+```
+
+- **Storage:** only a SHA-256 hash of each token is stored, in the `identities` container. A lost token can’t be recovered; remove and re-add the member (same name) to issue a new one. They keep their existing memories.
+- **Checking:** every vault access looks up the token hash in Cosmos, so revocation is immediate. A wrong or revoked token gets 401, and removing a member also stops their unfinished form captures.
+- **Approvals:** any member can change or forget anything, but only the member who proposed a change can approve it.
+- **Limits:** tokens don’t expire. Browser-based connectors (Claude.ai, ChatGPT) usually require OAuth and may not accept a pasted token; CLI and editor clients work.
+
+## Connect a client
+
+Keep real deployment hostnames private. The tracked plugin files are public examples. Generate a local copy in the ignored `artifacts/client-plugins/` directory on each member’s machine. Never commit or publish the generated files.
+
+```sh
+# Replace the example address privately.
+MEMORY_URL=https://your-host.example/mcp npm run package:plugins
+```
+
+Set `MEMORY_TOKEN` in the client’s private environment before launching it. Run these commands from the repository root. The generator writes no token values.
+
+| Tool | Install |
+|---|---|
+| Claude Code | `claude plugin marketplace add ./artifacts/client-plugins`, then `claude plugin install personal-memory@personal-memory-marketplace` |
+| Codex | `sh artifacts/client-plugins/plugins/codex/install.sh` (or copy `artifacts/client-plugins/plugins/codex/config.toml` into `~/.codex/config.toml`) |
+| GitHub Copilot CLI | `copilot plugin install ./artifacts/client-plugins/plugins/copilot` |
+| Gemini CLI | `gemini extensions install ./artifacts/client-plugins --skip-settings` to use `MEMORY_TOKEN` from the environment |
+
+Claude Code and Codex are tested. The Copilot CLI plugin requires Node.js 22+ on PATH. Its bundled stdio bridge reads `MEMORY_TOKEN` at startup and forwards requests to the configured stateless `/mcp` endpoint. Set the variable before launching Copilot. CI installs both generated packages in a temporary home and checks authenticated Copilot tool discovery and Gemini initialization against a local server using separate synthetic tokens. After installing, ask the client to run `whoami` to verify your own deployment and member identity.
 
 ## Use from an agent
 
@@ -65,7 +99,7 @@ The tools are `whoami`, `remember`, `recall`, `forget`, `decide_change`, `start_
 5. Tell the agent the answers are final. `finalize_form` requests a final snapshot; retry after the extension checkpoints its queue. This is one completion signal, not per-field approval.
 6. Use `pair_form` to resume an unfinished session after a browser restart or expired pairing code.
 
-Capture supports standard `input`, `textarea`, and `select` controls, open shadow roots, and same-origin frames in the explicitly paired tab. It excludes passwords, authentication-code controls, hidden fields, file contents, closed shadow roots, cross-origin frames, native dialogs, and PDF viewers. It samples field values rather than logging every keystroke. A single extension binding is active at a time; re-pair a previous draft to resume its queued uploads.
+Capture supports standard `input`, `textarea`, and `select` controls, open shadow roots, and same-origin frames in the explicitly paired tab. It excludes passwords, authentication-code controls, hidden fields, file contents, closed shadow roots, cross-origin frames, native dialogs, and PDF viewers. It samples field values rather than logging every keystroke. Only one pairing is active at a time. Offline uploads retry with the original pairing. If edits remain queued, the extension asks before discarding them and pairing again. Cancel to keep the queue. A new pairing rescans the visible fields and cannot upload an earlier pairing’s edits.
 
 Only finalized, supported facts become reusable memory. All captured fields remain in their form context, including application-specific answers that should not become general profile facts. For example, desired salary does not become current earnings. Source copying does not refresh an old measurement date.
 

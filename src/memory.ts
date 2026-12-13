@@ -14,6 +14,8 @@ const claimRow=(row:any):Claim=>({id:row.id,subject_id:row.subject_id,predicate:
   valid_from:date(row.valid_from),valid_to:date(row.valid_to),modality:row.modality,qualifiers:row.qualifiers,status:row.status,lineage_id:row.lineage_id,version:row.version,
   search_text:row.search_text,recorded_at:row.recorded_at,superseded_at:row.superseded_at??null});
 const unique=<T>(values:T[])=>[...new Set(values)];
+/** In a family vault, "I/me" is the signed-in member. */
+const markSelf=(tx:Tx,entities:any[])=>tx.self?entities.map(e=>({...e,is_self:e.id===tx.self})):entities;
 
 export class MemoryService {
   constructor(public db:Database,public ai:MemoryAI,public embeddingVersion:string){}
@@ -23,8 +25,11 @@ export class MemoryService {
       const recent=await tx.find('claims',{where,orderBy:'recorded_at',descending:true,limit:501});
       const matching=terms.length?await tx.find('claims',{where,terms,limit:501}):[];
       const claims=[...new Map([...matching,...recent].map(c=>[c.id,c])).values()];
-      const entities=await tx.find('entities',{orderBy:'is_self',descending:true,limit:1001});
-      return {revision:tx.revision,claims:claims.slice(0,500).map(claimRow),entities:entities.slice(0,1000),truncated:claims.length>500||entities.length>1000};
+      const listed=await tx.find('entities',{orderBy:'is_self',descending:true,limit:1001});
+      // Keep the signed-in member first so a large vault can't push "me" out of the bounded snapshot.
+      const own=tx.self?await tx.get('entities',tx.self):undefined;
+      const entities=own?[own,...listed.filter(e=>e.id!==own.id)]:listed;
+      return {revision:tx.revision,claims:claims.slice(0,500).map(claimRow),entities:markSelf(tx,entities.slice(0,1000)),truncated:claims.length>500||entities.length>1000};
     });
   }
   private async reserve(actor:Actor,key:string,digest:string){
@@ -42,7 +47,8 @@ export class MemoryService {
   async remember(actor:Actor,text:string,context:Context,key:string){return this.ingest(actor,{text,context,kind:'statement'},key);}
   async ingest(actor:Actor,source:SourceInput,key:string){
     requireThat(source.text.trim()&&source.text.length<=100000,'invalid_source','Provide 1–100000 characters of source information.');
-    const digest=hash(source),cached=await this.reserve(actor,key,digest);if(cached)return cached;
+    // In the shared family vault, bind the request UUID to the member so another member can't replay it.
+    const digest=hash(actor.issuer==='family-token'?{source,member:actor.subject}:source),cached=await this.reserve(actor,key,digest);if(cached)return cached;
     try{
       let snapshot=await this.snapshot(actor,source.text);
       const extraction=ExtractionSchema.parse(await this.ai.extract(source.text,source.context,snapshot));
@@ -52,11 +58,17 @@ export class MemoryService {
       }
       requireThat(extraction.claims.length||source.kind==='form','no_supported_claims','No source-supported facts could be extracted.');
       snapshot=await this.db.withVault(actor,false,async tx=>{
-        const ids=unique(extraction.entities.flatMap(e=>e.existing_id?[e.existing_id]:[])),predicates=unique(extraction.claims.map(c=>canonical(c.predicate)));
+        // The planner accepts known IDs directly as well as extraction-local references.
+        const known=new Set(snapshot.entities.map(e=>e.id));
+        const ids=unique([
+          ...extraction.entities.flatMap(e=>e.existing_id?[e.existing_id]:[]),
+          ...extraction.claims.map(c=>c.subject_ref).filter(id=>known.has(id))
+        ]);
+        const predicates=unique(extraction.claims.map(c=>canonical(c.predicate)));
         const existing=ids.length?await tx.find('claims',{where:{subject_id:ids,predicate:predicates,status:['active','historical']},limit:1001}):[];
         requireThat(existing.length<=1000,'review_scope_too_large','This change affects too many facts; narrow the scope.');
         const entities=ids.length?await tx.find('entities',{where:{id:ids}}):[];
-        return {...snapshot,entities:[...new Map([...snapshot.entities,...entities].map(e=>[e.id,e])).values()],claims:[...new Map([...snapshot.claims,...existing.map(claimRow)].map(c=>[c.id,c])).values()]};
+        return {...snapshot,entities:markSelf(tx,[...new Map([...snapshot.entities,...entities].map(e=>[e.id,e])).values()]),claims:[...new Map([...snapshot.claims,...existing.map(claimRow)].map(c=>[c.id,c])).values()]};
       });
       const plan=await this.plan(source,snapshot,extraction);
       return await this.db.withVault(actor,true,async tx=>{
@@ -202,7 +214,7 @@ export class MemoryService {
       requireThat(Date.parse(proposal.expires_at)>Date.now(),'proposal_expired','The proposal expired. Create a new proposal.',409);
       if(decision==='reject'){await tx.set('proposals',id,{status:'rejected',payload:{},preview:[]});return {status:'rejected',proposal_id:id};}
       requireThat(proposal.base_revision===tx.revision,'stale_proposal','The vault changed since the preview. Regenerate the proposal.',409);
-      const result=proposal.kind==='forget'?await this.applyForget(tx,proposal.payload):proposal.kind==='discard_form'?await this.discardForm(tx,proposal.payload):await this.applyPlan(tx,proposal.payload);
+      const result=proposal.kind==='forget'?await this.applyForget(tx,proposal.payload,proposal.payload.field_scope??hash([])):proposal.kind==='discard_form'?await this.discardForm(tx,proposal.payload):await this.applyPlan(tx,proposal.payload);
       await tx.set('proposals',id,{status:'applied',result,payload:{},preview:[]});return result;
     });
   }
@@ -213,7 +225,10 @@ export class MemoryService {
       requireThat(selected.length===unique(claimIds).length,'not_found','One or more claims do not exist in this vault.',404);
       const lineages=unique(selected.map(c=>c.lineage_id));
       const all=await tx.find('claims',{where:{lineage_id:lineages}});
-      return this.proposal(tx,actor,'forget',{lineages},{action:'forget',includes_corrected_versions:true,claims:all.map(c=>({id:c.id,subject_id:c.subject_id,predicate:c.predicate,value:c.value,object_id:c.object_id,status:c.status,lineage_id:c.lineage_id})),reason},
+      const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:all.map(c=>c.id)}}));
+      const fields=await this.forgetFields(tx,all,evidence);
+      return this.proposal(tx,actor,'forget',{lineages,field_scope:hash(fields)},{action:'forget',includes_corrected_versions:true,
+        fields_including_revisions:fields,claims:all.map(c=>({id:c.id,subject_id:c.subject_id,predicate:c.predicate,value:c.value,object_id:c.object_id,status:c.status,lineage_id:c.lineage_id})),reason},
         'Show the exact scope. A fully scoped direct forget instruction counts as approval; otherwise ask. Relay the user decision with decide_change.');
     });
   }
@@ -240,7 +255,7 @@ export class MemoryService {
   }
   private async cleanupEntities(tx:Tx,ids:string[]){
     for(const id of unique(ids.filter(Boolean))){
-      const entity=await tx.get('entities',id);if(!entity||entity.is_self)continue;
+      const entity=await tx.get('entities',id);if(!entity||entity.is_self||entity.member)continue;
       const claims=await tx.find('claims',{or:[{subject_id:id},{object_id:id}],limit:1});
       const forms=await tx.find('form_sessions',{where:{subject_id:id},limit:1});
       if(!claims.length&&!forms.length)await tx.remove('entities',id);
@@ -252,7 +267,27 @@ export class MemoryService {
     for(const operation of operations)await tx.set('operations',operation.id,{forgotten:true,request_hash:'',result:{},lease_until:null});
     return operations.map(row=>row.request_key);
   }
-  async applyForget(tx:Tx,payload:{lineages:string[]}){
+  private async forgetFields(tx:Tx,targets:any[],evidence:any[]){
+    // Linked evidence can belong to a form whose main subject is someone else.
+    const linked=new Set<string>();
+    for(const row of evidence)if(row.form_session_id)
+      for(const key of row.field_keys)linked.add(fieldId(row.form_session_id,key));
+    const forms=await tx.find('form_sessions',{or:[
+      {subject_id:unique(targets.map(t=>t.subject_id))},
+      {id:unique(evidence.map(e=>e.form_session_id).filter(Boolean))}
+    ]});
+    const fields=[];
+    for(const form of forms){
+      for(const field of await tx.find('form_fields',{where:{session_id:form.id}})){
+        if(linked.has(fieldId(form.id,field.field_key))||
+          targets.some(t=>t.subject_id===form.subject_id&&t.predicate===canonical(field.label))){
+          fields.push({session_id:form.id,title:form.title,field_key:field.field_key,label:field.label,revision:field.revision});
+        }
+      }
+    }
+    return fields.sort((a,b)=>a.session_id.localeCompare(b.session_id)||a.field_key.localeCompare(b.field_key));
+  }
+  async applyForget(tx:Tx,payload:{lineages:string[]},approvedScope?:string){
     const targets=await tx.find('claims',{where:{lineage_id:payload.lineages}});
     requireThat(targets.length,'not_found','The selected memories no longer exist.',404);
     const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:targets.map(c=>c.id)}}));
@@ -260,7 +295,11 @@ export class MemoryService {
     const forgottenLabels=labels.flatMap(entity=>targets.filter(t=>t.subject_id===entity.id&&typeof t.value==='string'&&[entity.name,...entity.aliases].includes(t.value)).map(t=>({id:entity.id,value:t.value as string})));
     const labelClaims=forgottenLabels.length?await tx.find('claims',{or:[{subject_id:forgottenLabels.map(label=>label.id)},{object_id:forgottenLabels.map(label=>label.id)}]}):[];
     const labelEvidence=labelClaims.length?await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:labelClaims.map(c=>c.id)}})):[];
-    const fields:{session_id:string;field_key:string}[]=[],sourceIds=unique([...evidence,...labelEvidence].map(e=>e.source_id as string));
+    const scope=await this.forgetFields(tx,targets,evidence);
+    // Only administrative receipt replay runs without an interactive approval.
+    requireThat(approvedScope===undefined||approvedScope===hash(scope),'stale_proposal','The affected form fields changed. Review a new forget proposal.',409);
+    const fields=scope.map(({session_id,field_key})=>({session_id,field_key}));
+    const sourceIds=unique([...evidence,...labelEvidence].map(e=>e.source_id as string));
     const removedIds=new Set(targets.map(c=>c.id));
     for(const sourceId of sourceIds){
       const rows=evidence.filter(e=>e.source_id===sourceId),labelRows=labelEvidence.filter(e=>e.source_id===sourceId);
@@ -279,11 +318,7 @@ export class MemoryService {
         const valueQuote=redact(survivor.value_quote,spans.map(s=>({start:s.start-survivor.value_start,end:s.end-survivor.value_start})));
         await tx.set('claim_evidence',survivor.id,{quote,value_quote:valueQuote,quote_start:Math.max(0,redacted.indexOf(quote)),value_start:Math.max(0,redacted.indexOf(valueQuote))});
       }
-      for(const row of rows)if(row.form_session_id)for(const field_key of row.field_keys)fields.push({session_id:row.form_session_id,field_key});
     }
-    const forms=await tx.find('form_sessions',{where:{subject_id:unique(targets.map(t=>t.subject_id))}});
-    for(const form of forms)for(const field of await tx.find('form_fields',{where:{session_id:form.id}}))
-      if(targets.some(t=>t.subject_id===form.subject_id&&t.predicate===canonical(field.label)))fields.push({session_id:form.id,field_key:field.field_key});
     await this.removeFields(tx,fields);await this.removeClaims(tx,targets.map(c=>c.id));
     for(const label of forgottenLabels){
       const entity=await tx.get('entities',label.id),name=entity.name===label.value?`[${entity.kind} ${entity.id.slice(0,8)}]`:entity.name,aliases=entity.aliases.filter((alias:string)=>alias!==label.value);
@@ -298,9 +333,13 @@ export class MemoryService {
   }
   private async formDependencies(tx:Tx,sources:string[]){
     if(!sources.length)return [];
-    const evidence=await tx.find('claim_evidence',{where:{source_id:sources}}),ids=unique(evidence.map(e=>e.claim_id));if(!ids.length)return [];
-    const all=await tx.find('claim_evidence',{where:{claim_id:ids}});
-    const dependent=ids.filter(id=>all.filter(e=>e.claim_id===id).every(e=>sources.includes(e.source_id)));
+    // Prior values linked as correction context do not establish the new value.
+    const evidence=await tx.find('claim_evidence',{where:{source_id:sources,relation:'supports'}});
+    const ids=unique(evidence.map(e=>e.claim_id));if(!ids.length)return [];
+    const supports=await tx.find('claim_evidence',{where:{claim_id:ids,relation:'supports'}});
+    const removed=new Set(sources);
+    const independent=new Set(supports.filter(e=>!removed.has(e.source_id)).map(e=>e.claim_id));
+    const dependent=ids.filter(id=>!independent.has(id));
     return dependent.length?tx.find('claims',{where:{id:dependent}}):[];
   }
   async proposeDiscardForm(actor:Actor,id:string,reason:string){
@@ -324,16 +363,19 @@ export class MemoryService {
     await this.db.bump(tx);return {status:'form_forgotten',receipt_id:receipt,removed_claims:dependent.length};
   }
   async recall(actor:Actor,question:string,level:number,options:{domain?:string;as_of?:string;include_corrections?:boolean}={}){
-    const embedding=await this.ai.embed(question),words=tokens(question).slice(0,32);
+    const words=tokens(question).slice(0,32);
+    // Authorize before contacting the provider. Reuse the vector on a vault read retry.
+    let embedding:number[]|undefined;
     const records=await this.db.withVault(actor,false,async tx=>{
       const status=options.include_corrections?{}:{status:['active','historical']};
       const filter:Query={where:{...status,...(options.domain?{domain:canonical(options.domain)}:{})},asOf:options.as_of};
       const keyword=words.length?await tx.find('claims',{...filter,terms:words,limit:200}):[];
       keyword.sort((a,b)=>words.filter(word=>b.search_tokens?.includes(word)).length-words.filter(word=>a.search_tokens?.includes(word)).length);
+      embedding??=await this.ai.embed(question);
       const semantic=await tx.semantic(embedding,this.embeddingVersion,filter,60),scores=new Map<string,{claim:any;score:number}>();
       for(const list of [keyword.slice(0,60),semantic])for(const [index,claim] of list.entries()){const row=scores.get(claim.id)??{claim,score:0};row.score+=1/(61+index);scores.set(claim.id,row);}
       const seeds=[...scores.values()].sort((a,b)=>b.score-a.score).slice(0,80).map(row=>row.claim);
-      const self=await tx.find('entities',{where:{is_self:true}}),named=words.length?await tx.find('entities',{terms:words,limit:100}):[];
+      const self=tx.self?[{id:tx.self}]:await tx.find('entities',{where:{is_self:true}}),named=words.length?await tx.find('entities',{terms:words,limit:100}):[];
       const mentioned=named.filter(e=>[e.name,...e.aliases].some((label:string)=>label.length>2&&question.toLowerCase().includes(label.toLowerCase())));
       const nodes=new Set<string>([...self,...mentioned].map(e=>e.id));for(const c of seeds){nodes.add(c.subject_id);if(c.object_id)nodes.add(c.object_id);}
       let frontier=[...nodes],truncated=false;
@@ -348,11 +390,12 @@ export class MemoryService {
       const combined=[...new Map([...seeds,...neighbors.slice(0,200)].map(c=>[c.id,claimRow(c)])).values()];
       if(!combined.length)return {claims:[],evidence:[],entities:[],truncated:false,revision:tx.revision};
       const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:combined.map(c=>c.id)}}));
-      const entities=await tx.find('entities',{where:{id:unique(combined.flatMap(c=>[c.subject_id,c.object_id]).filter(Boolean))}});
-      return {claims:combined,evidence:evidence.map(e=>({claim_id:e.claim_id,source_id:e.source_id,quote:e.quote,relation:e.relation,kind:e.kind,recorded_at:e.recorded_at,redacted:e.redacted})) as Evidence[],entities:entities.map(e=>({id:e.id,kind:e.kind,name:e.name})),truncated,revision:tx.revision};
+      // Always include the asker (family member or single owner) so "I/me/my" resolves in every auth mode.
+      const entities=await tx.find('entities',{where:{id:unique([...combined.flatMap(c=>[c.subject_id,c.object_id]),...self.map(e=>e.id)].filter(Boolean))}});
+      return {claims:combined,evidence:evidence.map(e=>({claim_id:e.claim_id,source_id:e.source_id,quote:e.quote,relation:e.relation,kind:e.kind,recorded_at:e.recorded_at,redacted:e.redacted})) as Evidence[],entities:markSelf(tx,entities).map(e=>({id:e.id,kind:e.kind,name:e.name,is_self:Boolean(e.is_self)})),truncated,revision:tx.revision};
     });
     if(!records.claims.length)return {answer:'I do not have remembered information supporting an answer.',claims:[],evidence:[],missing_information:[question],conflicts:[],level,truncated:false};
-    const answer=await this.ai.answer(question,level,[records]);
+    const answer=await this.ai.answer(question,level,[records],options.as_of);
     await this.db.withVault(actor,false,async tx=>requireThat(tx.revision===records.revision,'concurrent_change','Memory changed while preparing the answer. Retry recall.',409));
     const known=new Set(records.claims.map(c=>c.id));requireThat(answer.used_claim_ids.every(id=>known.has(id)),'invalid_citation','The answer cited an unavailable memory.',503);
     requireThat(answer.used_claim_ids.length||answer.missing_information.length,'ungrounded_answer','The answer needs supporting claims or missing-information gaps.',503);

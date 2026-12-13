@@ -12,7 +12,41 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:deploy
+      - name: Build and inspect Azure Functions package
+        run: |
+          npm run package:azure -- --skip-build
+          cd artifacts
+          sha256sum --check personal-memory-azure.zip.sha256
+          unzip -tq personal-memory-azure.zip
+          unzip -Z1 personal-memory-azure.zip > package-files.txt
+          grep -Fx 'dist/server.js' package-files.txt
+          grep -Fx 'host.json' package-files.txt
+          grep -Fx 'node_modules/@modelcontextprotocol/sdk/package.json' package-files.txt
+          if grep -E '^(\.env($|\.)|local\.settings\.json$|tests/|memory\.parameters\.local\.json$)' package-files.txt; then
+            echo 'Unexpected local files in production archive'
+            exit 1
+          fi
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
       - if: failure()
         run: docker logs personal-memory-cosmos
+  client-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Compile Azure infrastructure and verify token mode
+        run: |
+          az bicep build --file infra/main.bicep --outfile "$RUNNER_TEMP/memory.json"
+          jq -e '.parameters.authMode.allowedValues | index("token") != null' "$RUNNER_TEMP/memory.json"
+          jq -e '.resources[] | select(.type == "Microsoft.Web/sites/config") | .properties.AUTH_MODE == "[parameters(\u0027authMode\u0027)]"' "$RUNNER_TEMP/memory.json"
+      - run: npm ci && npm run build
+      - name: Check native plugin installation and authenticated MCP requests
+        run: |
+          npx --yes --package=@github/copilot@1.0.125 --package=@google/gemini-cli@0.73.0 -- node tests/native-clients.mjs

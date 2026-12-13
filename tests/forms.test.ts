@@ -87,3 +87,71 @@ it('can discard an unclassified draft only after scoped chat approval',async()=>
   await expect(f.forms.get(f.actor,session.session_id)).rejects.toMatchObject({code:'not_found'});
   expect((await rows(f,'form_revisions')).length).toBe(0);
 });
+
+it('revokes single-owner capture immediately and fences a prepared source across re-pairing',async()=>{
+  const session=await paired(),id=session.session_id;
+  await f.forms.capture(session.capture_token,{events:[event('Alex')]});
+  await f.forms.finalize(f.actor,id,context,randomUUID());
+  await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+  const revision=(await f.forms.get(f.actor,id)).session.revision;
+  const again=await f.forms.pairAgain(f.actor,id);
+  await expect(f.forms.status(session.capture_token)).rejects.toMatchObject({code:'invalid_capture_secret'});
+  const replacement=await f.forms.pair(again.pairing_code,'https://forms.example');
+  await expect(f.db.withVault(f.actor,false,tx=>f.memory.checkForm(tx,{
+    kind:'form',text:'Alex',context,form_session_id:id,form_revision:revision
+  }))).rejects.toMatchObject({code:'stale_form'});
+  expect(await f.forms.finalize(f.actor,id,context,randomUUID())).toMatchObject({status:'awaiting_final_snapshot'});
+  expect((await f.forms.status(replacement.capture_token)).snapshot_challenge).toBeTruthy();
+  expect(f.ai.extractCalls).toBe(0);
+});
+
+it.each([false,true])('discards a correction unless independently supported (other support %s)',async independent=>{
+  f.ai.extractions.push(extraction(f.vault,[{value:'Alex',quote:'Alex',value_quote:'Alex'}]));
+  const original=await f.memory.remember(f.actor,'Alex',context,randomUUID()) as any;
+  const session=await paired(),id=session.session_id,field=event('Jamie');
+  await f.forms.capture(session.capture_token,{events:[field]});
+  const key=randomUUID();
+  await f.forms.finalize(f.actor,id,context,key);
+  await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+  f.ai.extractions.push(extraction(f.vault,[{value:'Jamie',quote:`Full name [${field.field_key}]: "Jamie"`,
+    value_quote:'Jamie',change:'correction',replaces:original.claim_ids}]));
+  const edit=await f.forms.finalize(f.actor,id,context,key) as any;
+  const corrected=await f.memory.decide(f.actor,edit.proposal_id,'approve','Use Jamie');
+  if(independent){
+    f.ai.extractions.push(extraction(f.vault,[{value:'Jamie',quote:'Jamie',value_quote:'Jamie'}]));
+    await f.memory.remember(f.actor,'Jamie',context,randomUUID());
+  }
+  const discard=await f.memory.proposeDiscardForm(f.actor,id,'Forget this intake form') as any;
+  expect(discard.preview.claims_losing_all_evidence.map((c:any)=>c.id)).toEqual(independent?[]:corrected.claim_ids);
+  const result=await f.memory.decide(f.actor,discard.proposal_id,'approve','Discard the form');
+  expect(result.removed_claims).toBe(independent?0:1);
+  const recalled=await f.memory.recall(f.actor,'What is my name?',2);
+  expect(recalled.claims.map(c=>c.value)).toEqual(independent?['Jamie']:[]);
+});
+
+it('makes a forget approval stale if a draft field is added or changed after preview',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'birthday',value:'May 12',quote:'May 12',value_quote:'May 12'}]));
+  const saved=await f.memory.remember(f.actor,'Birthday May 12',context,randomUUID()) as any;
+  const session=await paired();
+  const preview=()=>f.memory.proposeForget(f.actor,saved.claim_ids,'Forget birthday') as Promise<any>;
+  const approve=(proposal:any)=>f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget birthday');
+  const first=await preview();
+  expect(first.preview.fields_including_revisions).toEqual([]);
+  await f.forms.capture(session.capture_token,{events:[event('May 12',1,'DOB')]});
+  await expect(approve(first)).rejects.toMatchObject({code:'stale_proposal'});
+  const second=await preview();
+  expect(second.preview.fields_including_revisions).toMatchObject([{session_id:session.session_id,label:'DOB',revision:1}]);
+  await f.forms.capture(session.capture_token,{events:[event('May 21',2,'DOB')]});
+  await expect(approve(second)).rejects.toMatchObject({code:'stale_proposal'});
+  const third=await preview();
+  const sameValue=event('May 21',3,'DOB');
+  await f.forms.capture(session.capture_token,{events:[sameValue]});
+  await expect(approve(third)).rejects.toMatchObject({code:'stale_proposal'});
+  expect(await rows(f,'form_revisions')).toHaveLength(3);
+  expect(await rows(f,'claims')).toHaveLength(1);
+  const last=await preview();
+  expect((await f.forms.capture(session.capture_token,{events:[sameValue]})).accepted).toBe(0);
+  await approve(last);
+  expect(await rows(f,'form_revisions')).toHaveLength(0);
+  expect(JSON.stringify(await rows(f,'deletion_receipts'))).not.toContain('DOB');
+});
