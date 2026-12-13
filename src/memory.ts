@@ -304,9 +304,13 @@ export class MemoryService {
   }
   private async formDependencies(tx:Tx,sources:string[]){
     if(!sources.length)return [];
-    const evidence=await tx.find('claim_evidence',{where:{source_id:sources}}),ids=unique(evidence.map(e=>e.claim_id));if(!ids.length)return [];
-    const all=await tx.find('claim_evidence',{where:{claim_id:ids}});
-    const dependent=ids.filter(id=>all.filter(e=>e.claim_id===id).every(e=>sources.includes(e.source_id)));
+    // Prior values linked as correction context do not establish the new value.
+    const evidence=await tx.find('claim_evidence',{where:{source_id:sources,relation:'supports'}});
+    const ids=unique(evidence.map(e=>e.claim_id));if(!ids.length)return [];
+    const supports=await tx.find('claim_evidence',{where:{claim_id:ids,relation:'supports'}});
+    const removed=new Set(sources);
+    const independent=new Set(supports.filter(e=>!removed.has(e.source_id)).map(e=>e.claim_id));
+    const dependent=ids.filter(id=>!independent.has(id));
     return dependent.length?tx.find('claims',{where:{id:dependent}}):[];
   }
   async proposeDiscardForm(actor:Actor,id:string,reason:string){

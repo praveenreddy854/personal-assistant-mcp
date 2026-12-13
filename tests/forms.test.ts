@@ -104,3 +104,27 @@ it('revokes single-owner capture immediately and fences a prepared source across
   expect((await f.forms.status(replacement.capture_token)).snapshot_challenge).toBeTruthy();
   expect(f.ai.extractCalls).toBe(0);
 });
+
+it.each([false,true])('discards a correction unless independently supported (other support %s)',async independent=>{
+  f.ai.extractions.push(extraction(f.vault,[{value:'Alex',quote:'Alex',value_quote:'Alex'}]));
+  const original=await f.memory.remember(f.actor,'Alex',context,randomUUID()) as any;
+  const session=await paired(),id=session.session_id,field=event('Jamie');
+  await f.forms.capture(session.capture_token,{events:[field]});
+  const key=randomUUID();
+  await f.forms.finalize(f.actor,id,context,key);
+  await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+  f.ai.extractions.push(extraction(f.vault,[{value:'Jamie',quote:`Full name [${field.field_key}]: "Jamie"`,
+    value_quote:'Jamie',change:'correction',replaces:original.claim_ids}]));
+  const edit=await f.forms.finalize(f.actor,id,context,key) as any;
+  const corrected=await f.memory.decide(f.actor,edit.proposal_id,'approve','Use Jamie');
+  if(independent){
+    f.ai.extractions.push(extraction(f.vault,[{value:'Jamie',quote:'Jamie',value_quote:'Jamie'}]));
+    await f.memory.remember(f.actor,'Jamie',context,randomUUID());
+  }
+  const discard=await f.memory.proposeDiscardForm(f.actor,id,'Forget this intake form') as any;
+  expect(discard.preview.claims_losing_all_evidence.map((c:any)=>c.id)).toEqual(independent?[]:corrected.claim_ids);
+  const result=await f.memory.decide(f.actor,discard.proposal_id,'approve','Discard the form');
+  expect(result.removed_claims).toBe(independent?0:1);
+  const recalled=await f.memory.recall(f.actor,'What is my name?',2);
+  expect(recalled.claims.map(c=>c.value)).toEqual(independent?['Jamie']:[]);
+});
