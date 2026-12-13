@@ -1,8 +1,9 @@
 // Writes client plugins/configs for the family memory MCP server.
 // Usage: MEMORY_URL=https://<host>/mcp npm run package:plugins
 // Each family member sets MEMORY_TOKEN to their own token; tokens are never written to files.
-import { mkdir, writeFile, chmod } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Parse instead of pattern-matching: "http://localhost:x@evil.example/mcp" must not pass as localhost.
 let parsed;
@@ -24,7 +25,11 @@ const files = {
   '.claude-plugin/marketplace.json': { name: 'personal-memory-marketplace', owner, plugins: [{ name, source: './plugins/claude-code', description }] },
   // GitHub Copilot (agent plugin)
   'plugins/copilot/plugin.json': { $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name, version, description },
-  'plugins/copilot/mcp.json': { mcpServers: { [name]: { type: 'http', url, headers: header, tools: ['*'] } } },
+  // Copilot expands PLUGIN_ROOT for stdio, but sends remote headers literally.
+  'plugins/copilot/mcp.json': {
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+    mcpServers: { [name]: { type: 'stdio', command: 'node', args: ['${PLUGIN_ROOT}/bridge.mjs', url] } }
+  },
   '.github/plugin/marketplace.json': { name: 'personal-memory-marketplace', owner, plugins: [{ name, source: './plugins/copilot', description }] },
   // Gemini CLI: installs only from a repo root, so the manifest lives there.
   'gemini-extension.json': { name, version, description,
@@ -36,6 +41,11 @@ for (const [path, body] of Object.entries(files)) {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify(body, null, 2) + '\n');
 }
+// Include the standalone bridge when generating packages outside the source tree.
+const bridge = new URL('../plugins/copilot/bridge.mjs', import.meta.url);
+if (resolve('plugins/copilot/bridge.mjs') !== fileURLToPath(bridge))
+  await writeFile('plugins/copilot/bridge.mjs', await readFile(bridge));
+
 // Codex: plain config, since the Codex plugin manifest format is not documented.
 await mkdir('plugins/codex', { recursive: true });
 await writeFile('plugins/codex/config.toml', `[mcp_servers.personal_memory]\nurl = ${JSON.stringify(url)}\nbearer_token_env_var = "MEMORY_TOKEN"\n`);

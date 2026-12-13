@@ -67,7 +67,7 @@ Each member then sets their token in their shell profile (`export MEMORY_TOKEN=<
 | GitHub Copilot CLI | `copilot plugin install <owner>/<repo>:plugins/copilot` |
 | Gemini CLI | `gemini extensions install https://github.com/<owner>/<repo>` (prompts for the token and keeps it in the system keychain) |
 
-Claude Code and Codex are tested. The Copilot and Gemini packages follow vendor docs but haven’t been tested; in particular, Gemini’s docs don’t confirm `${MEMORY_TOKEN}` expansion in headers. If `MEMORY_TOKEN` is unset, the client sends the literal placeholder and the server refuses the first memory tool call.
+Claude Code and Codex are tested. The Copilot CLI plugin requires Node.js 22+ on PATH. Its bundled stdio bridge reads `MEMORY_TOKEN` at startup and forwards requests to the configured stateless `/mcp` endpoint. Set the variable before launching Copilot. The bridge has an SDK integration test. Live Copilot and Gemini CLI installs still need verification, including Gemini’s header expansion.
 
 ## Use from an agent
 
