@@ -171,9 +171,23 @@ export class Database {
   async withVault<T>(actor:Actor,write:boolean,run:(tx:Tx)=>Promise<T>){
     const owner=ownerKey(actor),mapping=await this.read(this.directory,owner,owner);
     requireThat(mapping,'not_invited','This identity has not been invited, or its access was revoked.',403);
-    // Family members share a vault; the directory mapping is the access grant.
-    if(mapping.self_id)return this.withVaultId(mapping.vault_id,write,tx=>{tx.self=mapping.self_id;tx.grant=owner;return run(tx);});
-    return this.withVaultId(mapping.vault_id,write,run,owner);
+    if(!mapping.self_id)return this.withVaultId(mapping.vault_id,write,run,owner);
+
+    // Directory grants can change independently of the vault ETag.
+    const {vault_id:vault,self_id:self}=mapping;
+    const checkGrant=async ()=>{
+      const current=await this.read(this.directory,owner,owner);
+      requireThat(current&&current.vault_id===vault&&current.self_id===self,
+        'not_invited','This identity has not been invited, or its access was revoked.',403);
+    };
+    return this.withVaultId(vault,write,async tx=>{
+      await checkGrant(); // After recovery, including every retry.
+      tx.self=self;
+      tx.grant=owner;
+      const result=await run(tx);
+      await checkGrant(); // Discard work if access changed while the callback ran.
+      return result;
+    },'family');
   }
   async hasGrant(actor:Actor){const owner=ownerKey(actor);return Boolean(await this.read(this.directory,owner,owner));}
   async addMember(name:string){
