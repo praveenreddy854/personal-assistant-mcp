@@ -66,9 +66,9 @@ Set `MEMORY_TOKEN` in the client’s private environment before launching it. Ru
 | Claude Code | `claude plugin marketplace add ./artifacts/client-plugins`, then `claude plugin install personal-memory@personal-memory-marketplace` |
 | Codex | `sh artifacts/client-plugins/plugins/codex/install.sh` (or copy `artifacts/client-plugins/plugins/codex/config.toml` into `~/.codex/config.toml`) |
 | GitHub Copilot CLI | `copilot plugin install ./artifacts/client-plugins/plugins/copilot` |
-| Gemini CLI | `gemini extensions install ./artifacts/client-plugins` (prompts for the token and keeps it in the system keychain) |
+| Gemini CLI | `gemini extensions install ./artifacts/client-plugins --skip-settings` to use `MEMORY_TOKEN` from the environment |
 
-Claude Code and Codex are tested. The Copilot CLI plugin requires Node.js 22+ on PATH. Its bundled stdio bridge reads `MEMORY_TOKEN` at startup and forwards requests to the configured stateless `/mcp` endpoint. Set the variable before launching Copilot. The bridge has an SDK integration test. Live Copilot and Gemini CLI installs still need verification, including Gemini’s header expansion.
+Claude Code and Codex are tested. The Copilot CLI plugin requires Node.js 22+ on PATH. Its bundled stdio bridge reads `MEMORY_TOKEN` at startup and forwards requests to the configured stateless `/mcp` endpoint. Set the variable before launching Copilot. CI installs both generated packages in a temporary home and checks authenticated Copilot tool discovery and Gemini initialization against a local server using separate synthetic tokens. After installing, ask the client to run `whoami` to verify your own deployment and member identity.
 
 ## Use from an agent
 

@@ -36,11 +36,13 @@ app.use('/mcp', (req, res, next) => {
 });
 app.use(createApp(config, { db: { hasGrant: async actor => actor.subject === memberActor(token).subject } }));
 const server = app.listen(0, '127.0.0.1');
-async function run(command, args, extra = {}) {
-  const result = await promisify(execFile)(command, args, {
+async function run(command, args, extra = {}, input = '') {
+  const pending = promisify(execFile)(command, args, {
     cwd: dir, env: { ...env, ...extra }, timeout: 60000
   });
-  if (token && (result.stdout.includes(token) || result.stderr.includes(token))) throw new Error('CLI printed the test token');
+  pending.child.stdin.end(input);
+  const result = await pending;
+  if (result.stdout.includes(token) || result.stderr.includes(token)) throw new Error('CLI printed the test token');
 }
 try {
   await once(server, 'listening');
@@ -57,7 +59,8 @@ try {
 
   methods.clear();
   await run('gemini', ['extensions', 'validate', root]);
-  await run('gemini', ['extensions', 'install', root, '--consent', '--skip-settings']);
+  // Gemini asks separately whether to trust this freshly generated local folder.
+  await run('gemini', ['extensions', 'install', root, '--consent', '--skip-settings'], {}, 'y\n');
   token = randomUUID();
   await run('gemini', ['mcp', 'list'], { MEMORY_TOKEN: token });
   console.log('Gemini', methods);
