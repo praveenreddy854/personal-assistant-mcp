@@ -33,3 +33,18 @@ it('rejects truncated model responses instead of committing partial extraction',
   const ai=new AzureAI(config(),(async()=>new Response(JSON.stringify({choices:[{finish_reason:'length',message:{content:'{"claims":['}}]}))) as any);
   await expect(ai.extract('A statement',context,{revision:0,entities:[],claims:[],truncated:false})).rejects.toMatchObject({code:'ai_incomplete'});
 });
+it('answers at the requested calendar date and defaults to the current timestamp',async()=>{
+  const dates:string[]=[];
+  const response={answer:'Unknown',used_claim_ids:[],missing_information:['Birthday'],conflicts:[]};
+  const ai=new AzureAI(config(),async(_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    dates.push(JSON.parse(body.messages[1].content).as_of);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(response)}}]});
+  });
+  await ai.answer('How old was I?',2,[],'2021-01-01');
+  const before=Date.now();
+  await ai.answer('How old am I?',2,[]);
+  expect(dates[0]).toBe('2021-01-01');
+  expect(Date.parse(dates[1]!)).toBeGreaterThanOrEqual(before);
+  expect(Date.parse(dates[1]!)).toBeLessThanOrEqual(Date.now());
+});
