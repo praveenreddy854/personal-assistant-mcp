@@ -34,14 +34,16 @@ async function inject(state){
 let ticking=false;
 async function tick(){
   if(ticking)return;ticking=true;
+  let state;
   try{
-    const state=await binding();if(!state)return;
+    state=await binding();if(!state)return;
     const status=await api(state,'/api/capture/status');
+    if((await binding())?.bindingId!==state.bindingId)return;
     if(status.forgotten_field_keys?.length){
       const removed=new Set(status.forgotten_field_keys);
       await locked(async()=>{await chrome.storage.local.set({pending:(await queue()).filter(item=>item.sessionId!==state.sessionId||!removed.has(item.event.field_key))});});
       const frameIds=await frames(state);
-      if(frameIds.length)await chrome.scripting.executeScript({target:{tabId:state.tabId,frameIds},func:keys=>globalThis.__personalMemoryForgetFields?.(keys),args:[status.forgotten_field_keys]});
+      if(frameIds.length)await chrome.scripting.executeScript({target:{tabId:state.tabId,frameIds},func:(id,keys)=>globalThis.__personalMemoryForgetFields?.(id,keys),args:[state.bindingId,status.forgotten_field_keys]});
     }
     await flush();
     if(status.snapshot_challenge){
@@ -52,11 +54,15 @@ async function tick(){
       }});
       await flush();
       const pending=(await queue()).filter(item=>item.sessionId===state.sessionId).length;
-      if(!pending)await api(state,'/api/capture/checkpoint',{challenge:status.snapshot_challenge,pending_count:0});
+      if(!pending&&(await binding())?.bindingId===state.bindingId)await api(state,'/api/capture/checkpoint',{challenge:status.snapshot_challenge,pending_count:0});
     }
   }catch(error){
     lastError=error.message;
-    if(error.code==='invalid_capture_secret'){await chrome.storage.session.remove('binding');lastError='Capture ended or expired. Use your agent to re-pair an unfinished form.';}
+    if(error.code==='invalid_capture_secret')await locked(async()=>{
+      if((await binding())?.bindingId!==state.bindingId)return;
+      await chrome.storage.session.remove('binding');
+      lastError='Capture ended or expired. Use your agent to re-pair an unfinished form.';
+    });
   }finally{ticking=false;}
 }
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
@@ -68,18 +74,18 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       if(server.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(server.hostname))throw new Error('Use an HTTPS memory server.');
       const response=await fetch(server.origin+'/api/capture/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pairing_code:message.code,page_origin:message.pageOrigin})});
       const result=await response.json();if(!response.ok)throw new Error(result.message??'Pairing failed.');
-      const state={server:server.origin,token:result.capture_token,sessionId:result.session_id,pageOrigin:result.page_origin,tabId:message.tabId};
-      await chrome.storage.session.set({binding:state});await chrome.storage.local.set({server:state.server});
+      const state={bindingId:crypto.randomUUID(),server:server.origin,token:result.capture_token,sessionId:result.session_id,pageOrigin:result.page_origin,tabId:message.tabId};
+      await locked(()=>chrome.storage.session.set({binding:state}));await chrome.storage.local.set({server:state.server});
       await inject(state);lastError=null;await chrome.alarms.create('memory-capture',{periodInMinutes:0.5});void tick();
       return {ok:true};
     }
     if(message.type==='capture:get-context'){
       const state=await binding();
-      return state&&sender.tab?.id===state.tabId&&new URL(sender.url).origin===state.pageOrigin?{sessionId:state.sessionId,frameId:sender.frameId}:null;
+      return state&&sender.tab?.id===state.tabId&&new URL(sender.url).origin===state.pageOrigin?{bindingId:state.bindingId,sessionId:state.sessionId,frameId:sender.frameId}:null;
     }
     if(message.type==='capture:events'){
       const state=await binding();
-      if(!state||sender.tab?.id!==state.tabId||new URL(sender.url).origin!==state.pageOrigin)return {ignored:true};
+      if(!state?.bindingId||message.bindingId!==state.bindingId||sender.tab?.id!==state.tabId||new URL(sender.url).origin!==state.pageOrigin)return {ignored:true};
       if(!Array.isArray(message.events)||message.events.length>100)throw new Error('Invalid field batch.');
       await locked(async()=>{
         const pending=await queue();if(pending.length+message.events.length>5000)throw new Error('Capture buffer is full. Reconnect before editing more fields.');

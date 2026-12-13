@@ -1,6 +1,6 @@
 (()=>{
   if(globalThis.__personalMemorySnapshot)return;
-  const deviceId=crypto.randomUUID(),seen=new Map(),forgotten=new Set();let sequence=0,scanning=null,rerun=false;
+  const deviceId=crypto.randomUUID(),seen=new Map(),forgotten=new Set();let bindingId,sequence=0,scanning=null,rerun=false;
   const all=(root,selector)=>{
     const found=[...root.querySelectorAll(selector)];
     for(const element of root.querySelectorAll('*'))if(element.shadowRoot)found.push(...all(element.shadowRoot,selector));
@@ -12,6 +12,10 @@
     if(scanning){rerun=true;await scanning;if(rerun){rerun=false;return scan(origin);}return;}
     scanning=(async()=>{
       const context=await chrome.runtime.sendMessage({type:'capture:get-context'});if(!context)return;
+      if(bindingId!==context.bindingId){
+        bindingId=context.bindingId;
+        seen.clear();forgotten.clear();
+      }
       const elements=all(document,'input,textarea,select'),events=[],radioSeen=new Set();
       for(const [index,element] of elements.entries()){
         const type=(element.type??element.tagName).toLowerCase();
@@ -37,7 +41,7 @@
           input_type:type,observed_at:new Date().toISOString(),page_path:location.pathname.slice(0,1000),origin});
       }
       for(let offset=0;offset<events.length;offset+=100){
-        const batch=events.slice(offset,offset+100),result=await chrome.runtime.sendMessage({type:'capture:events',events:batch});
+        const batch=events.slice(offset,offset+100),result=await chrome.runtime.sendMessage({type:'capture:events',bindingId:context.bindingId,events:batch});
         if(result?.error)throw new Error(result.error);
         if(result?.queued)for(const event of batch)seen.set(event.field_key,JSON.stringify({value:event.value,label:event.label}));
       }
@@ -50,7 +54,7 @@
   document.addEventListener('input',changed,true);document.addEventListener('change',changed,true);
   document.addEventListener('focusout',()=>void scan('user').catch(()=>{}),true);
   globalThis.__personalMemorySnapshot=()=>scan('snapshot');
-  globalThis.__personalMemoryForgetFields=keys=>{for(const key of keys){forgotten.add(key);seen.delete(key);}};
+  globalThis.__personalMemoryForgetFields=(id,keys)=>{if(id!==bindingId)return;for(const key of keys){forgotten.add(key);seen.delete(key);}};
   setInterval(()=>void scan('programmatic').catch(()=>{}),1000);
   void scan().catch(()=>{});
 })();

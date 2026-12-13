@@ -88,3 +88,33 @@ test('propagates forgetting into the offline capture queue and prevents the acti
   expect((await f.forms.get(f.actor,session.session_id)).fields.some(x=>x.label==='Date of birth')).toBe(false);
   await popup.evaluate(()=>chrome.runtime.sendMessage({type:'capture:stop'}));await page.close();
 });
+
+test('switching drafts on the same tab rescans unchanged fields and ignores late batches',async()=>{
+  const {page,session}=await begin();
+  try{
+    await page.locator('#name').fill('Same value');
+    const captured=async(id:string)=>(await f.forms.get(f.actor,id)).fields.find(x=>x.label==='Full name')?.value;
+    await expect.poll(()=>captured(session.session_id)).toBe('Same value');
+    const previous=await worker.evaluate(async()=>{
+      const {binding}=await chrome.storage.session.get('binding');
+      return {bindingId:binding.bindingId,tabId:binding.tabId};
+    });
+    const next=await f.forms.start(f.actor,'Second draft',origin);
+    const response=await popup.evaluate(data=>chrome.runtime.sendMessage({type:'capture:start',...data}),
+      {server:base,code:next.pairing_code,tabId:previous.tabId,pageOrigin:origin});
+    expect(response).toEqual({ok:true});
+    const late=await worker.evaluate(async({tabId,bindingId})=>{
+      const [reply]=await chrome.scripting.executeScript({target:{tabId},
+        func:id=>chrome.runtime.sendMessage({type:'capture:events',bindingId:id,events:[]}),args:[bindingId]});
+      return reply.result;
+    },previous);
+    expect(late).toEqual({ignored:true});
+    await expect.poll(()=>captured(next.session_id),{timeout:12000}).toBe('Same value');
+    await page.locator('#name').fill('Second value');
+    await expect.poll(()=>captured(next.session_id)).toBe('Second value');
+    expect(await captured(session.session_id)).toBe('Same value');
+  }finally{
+    await popup.evaluate(()=>chrome.runtime.sendMessage({type:'capture:stop'}));
+    await page.close();
+  }
+});
