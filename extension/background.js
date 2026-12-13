@@ -84,19 +84,22 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
       return state&&sender.tab?.id===state.tabId&&new URL(sender.url).origin===state.pageOrigin?{bindingId:state.bindingId,sessionId:state.sessionId,frameId:sender.frameId}:null;
     }
     if(message.type==='capture:events'){
-      const state=await binding();
-      if(!state?.bindingId||message.bindingId!==state.bindingId||sender.tab?.id!==state.tabId||new URL(sender.url).origin!==state.pageOrigin)return {ignored:true};
-      if(!Array.isArray(message.events)||message.events.length>100)throw new Error('Invalid field batch.');
-      await locked(async()=>{
+      // Pairing and enqueuing share a lock, including when the session ID stays the same.
+      const queued=await locked(async()=>{
+        const state=await binding();
+        if(!state?.bindingId||message.bindingId!==state.bindingId||sender.tab?.id!==state.tabId||new URL(sender.url).origin!==state.pageOrigin)return false;
+        if(!Array.isArray(message.events)||message.events.length>100)throw new Error('Invalid field batch.');
         const pending=await queue();if(pending.length+message.events.length>5000)throw new Error('Capture buffer is full. Reconnect before editing more fields.');
         await chrome.storage.local.set({pending:[...pending,...message.events.map(event=>({sessionId:state.sessionId,event}))]});
+        return true;
       });
+      if(!queued)return {ignored:true};
       void flush();return {queued:true};
     }
     if(message.type==='capture:status'){
       const state=await binding();return {active:!!state,pageOrigin:state?.pageOrigin,server:(await chrome.storage.local.get('server')).server,pending:(await queue()).length,error:lastError};
     }
-    if(message.type==='capture:stop'){await flush();await chrome.storage.session.remove('binding');await chrome.alarms.clear('memory-capture');return {ok:true};}
+    if(message.type==='capture:stop'){await flush();await locked(()=>chrome.storage.session.remove('binding'));await chrome.alarms.clear('memory-capture');return {ok:true};}
     return {error:'Unsupported capture message.'};
   })().then(reply,error=>reply({error:error.message}));
   return true;
