@@ -12,7 +12,7 @@ From a trusted administrative runner with database connectivity:
 npm run export:deletions -- /secure-independent-location/memory-deletions.json
 ```
 
-The file is written with owner-only permissions. Store it separately from the database backup being restored, under the same administrative access controls. Run the export after deletions and include it in the operational backup workflow; no external archive destination is provisioned automatically. Losing receipts newer than a backup prevents a safe assertion that all later deletions were reapplied.
+Choose a new filename for each export. The command uses owner-only permissions and refuses to overwrite any existing file. If interrupted, discard the incomplete export and retry with a new path. Store it separately from the database backup being restored, under the same administrative access controls. Run the export after deletions and include it in the operational backup workflow; no external archive destination is provisioned automatically. Losing receipts newer than a backup prevents a safe assertion that all later deletions were reapplied.
 
 ## Restore without serving older personal data
 
@@ -25,7 +25,7 @@ The file is written with owner-only permissions. Store it separately from the da
    SERVING_ENABLED=false npm run restore:deletions -- /secure-independent-location/memory-deletions.json
    ```
 
-   `export-deletions` also writes `<export>.grants.json`, the current family token grants. Keep it next to the receipt export. Replay deletes any restored family grant that isn't listed, so members removed after the backup stay removed. If family grants exist and that file is missing, replay stops; export again before enabling serving.
+   Replay revokes **all** restored family tokens, including tokens that were valid at backup time. Legacy `.grants.json` sidecars are ignored. After the last replay, independently confirm current membership and run `npm run add-member -- <name>` for each verified member using their original name. Update the client tokens privately. Check OIDC invitations separately before enabling serving.
 
 5. Verify affected claims, source values, draft revisions, proposal payloads and retry responses are gone. Check that unrelated vaults remain isolated.
 6. Reconnect capture sessions with new pairing codes; restore replay invalidates restored capture secrets and pending proposals.

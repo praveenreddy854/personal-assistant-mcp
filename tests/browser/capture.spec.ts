@@ -88,3 +88,59 @@ test('propagates forgetting into the offline capture queue and prevents the acti
   expect((await f.forms.get(f.actor,session.session_id)).fields.some(x=>x.label==='Date of birth')).toBe(false);
   await popup.evaluate(()=>chrome.runtime.sendMessage({type:'capture:stop'}));await page.close();
 });
+
+test('switching drafts on the same tab rescans unchanged fields and ignores late batches',async()=>{
+  const {page,session}=await begin();
+  try{
+    await page.locator('#name').fill('Same value');
+    const captured=async(id:string)=>(await f.forms.get(f.actor,id)).fields.find(x=>x.label==='Full name')?.value;
+    await expect.poll(()=>captured(session.session_id)).toBe('Same value');
+    const previous=await worker.evaluate(async()=>{
+      const {binding}=await chrome.storage.session.get('binding');
+      return {bindingId:binding.bindingId,tabId:binding.tabId};
+    });
+    const next=await f.forms.start(f.actor,'Second draft',origin);
+    const response=await popup.evaluate(data=>chrome.runtime.sendMessage({type:'capture:start',...data}),
+      {server:base,code:next.pairing_code,tabId:previous.tabId,pageOrigin:origin});
+    expect(response).toEqual({ok:true});
+    const late=await worker.evaluate(async({tabId,bindingId})=>{
+      const [reply]=await chrome.scripting.executeScript({target:{tabId},
+        func:id=>chrome.runtime.sendMessage({type:'capture:events',bindingId:id,events:[]}),args:[bindingId]});
+      return reply.result;
+    },previous);
+    expect(late).toEqual({ignored:true});
+    await expect.poll(()=>captured(next.session_id),{timeout:12000}).toBe('Same value');
+    await page.locator('#name').fill('Second value');
+    await expect.poll(()=>captured(next.session_id)).toBe('Second value');
+    expect(await captured(session.session_id)).toBe('Same value');
+  }finally{
+    await popup.evaluate(()=>chrome.runtime.sendMessage({type:'capture:stop'}));
+    await page.close();
+  }
+});
+
+test('never replays an offline edit through a replacement token for the same draft',async()=>{
+  const {page,session}=await begin();
+  try{
+    const id=session.session_id;
+    await expect.poll(async()=>(await f.forms.get(f.actor,id)).fields.length).toBeGreaterThan(0);
+    offline=true;
+    await page.locator('#name').fill('Obsolete offline value');
+    await expect.poll(()=>worker.evaluate(async()=>(await chrome.storage.local.get('pending')).pending
+      ?.some(item=>item.bindingId&&item.event.value==='Obsolete offline value'))).toBe(true);
+    const tabId=await worker.evaluate(async()=>(await chrome.storage.session.get('binding')).binding.tabId);
+    const again=await f.forms.pairAgain(f.actor,id);
+    await page.locator('#name').fill('Current visible value');
+    const request={type:'capture:start',server:base,code:again.pairing_code,tabId,pageOrigin:origin};
+    expect(await popup.evaluate(data=>chrome.runtime.sendMessage(data),request)).toEqual({pendingConfirmation:true});
+    expect(await popup.evaluate(data=>chrome.runtime.sendMessage({...data,discardPending:true}),request)).toEqual({ok:true});
+    offline=false;
+    await expect.poll(async()=>(await f.forms.get(f.actor,id)).fields.find(x=>x.label==='Full name')?.value,
+      {timeout:12000}).toBe('Current visible value');
+    expect((await rows(f,'form_revisions',{where:{session_id:id}})).map(row=>row.value)).not.toContain('Obsolete offline value');
+  }finally{
+    offline=false;
+    await popup.evaluate(()=>chrome.runtime.sendMessage({type:'capture:stop'}));
+    await page.close();
+  }
+});

@@ -1,8 +1,11 @@
 import { beforeAll,afterAll,it,expect } from 'vitest';
-import type { Database } from '../src/db.js';
+import { mkdtemp,readFile,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Database,ownerKey } from '../src/db.js';
 import { randomUUID } from 'node:crypto';
-import { context,extraction,fixture,setupDatabase,rows } from './helpers.js';
-import { ReceiptSchema,reapplyDeletionReceipt } from '../src/restore.js';
+import { context,extraction,fixture,setupDatabase,rows,options } from './helpers.js';
+import { ReceiptSchema,reapplyDeletionReceipt,exportReceipts } from '../src/restore.js';
 let admin:Database;
 beforeAll(async()=>{admin=await setupDatabase();});afterAll(async()=>{await admin.close();});
 it('replays content-free receipts against restored documents without affecting another vault',async()=>{
@@ -24,4 +27,33 @@ it('replays content-free receipts against restored documents without affecting a
     expect((await admin.withVaultId(f.vault,false,tx=>tx.find('claims'),undefined,true))).toHaveLength(0);
     expect(await rows(other,'claims')).toHaveLength(1);
   }finally{await f.db.close();await other.db.close();}
+});
+
+it('exports receipts from active, inactive and unlisted vaults without relying on directory mappings',async()=>{
+  const db=new Database({...options,database:'export-'+randomUUID()});
+  const dir=await mkdtemp(join(tmpdir(),'memory-export-')),path=join(dir,'receipts.json');
+  try{
+    await db.initialize();
+    const expected=[];
+    for(const state of ['active','inactive','unlisted']){
+      const actor={issuer:'test',subject:randomUUID()},vault=await db.invite(actor);
+      const receipt=ReceiptSchema.parse({id:randomUUID(),vault_id:vault,lineage_ids:[randomUUID()],
+        source_ids:[randomUUID()],claim_ids:[randomUUID()],session_ids:[randomUUID()],request_keys:[randomUUID()],
+        field_refs:[{session_id:randomUUID(),field_key:randomUUID()}],removed_claims:1,created_at:new Date().toISOString()});
+      expected.push(receipt);
+      await db.withVaultId(vault,true,tx=>tx.put('deletion_receipts',receipt.id,receipt));
+      if(state==='inactive'){
+        const head=await db.read(db.container,'vault',vault);
+        await db.container.item('vault',vault).replace({...head,active:false});
+      }
+      if(state==='unlisted')await db.directory.item(ownerKey(actor),ownerKey(actor)).delete();
+    }
+    expect(await exportReceipts(db,path)).toBe(expected.length);
+    const exported=ReceiptSchema.array().parse(JSON.parse(await readFile(path,'utf8')));
+    expect(exported).toHaveLength(expected.length);
+    expect(exported).toEqual(expect.arrayContaining(expected));
+  }finally{
+    await rm(dir,{recursive:true,force:true});
+    try{await db.container.database.delete();}finally{await db.close();}
+  }
 });

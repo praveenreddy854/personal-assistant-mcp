@@ -4,7 +4,7 @@ import { Database,memberActor,ownerKey } from '../src/db.js';
 import { MemoryService } from '../src/memory.js';
 import { ScriptedAI,context,extraction,options,setupDatabase,cosmosEnv,fixture } from './helpers.js';
 import { FormService } from '../src/forms.js';
-import { invalidateRestoredFamilyVault } from '../src/restore.js';
+import { resetRestoredAccess } from '../src/restore.js';
 import { authenticator } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
 
@@ -86,14 +86,6 @@ it('re-pairing a draft moves it to the re-pairing member and revokes the old cap
   await expect(forms.status(paired.capture_token)).rejects.toMatchObject({code:'invalid_capture_secret'});
 });
 
-it('restore pruning removes grants revoked after the export',async()=>{
-  const keep=memberActor(await admin.addMember(`Keep-${randomUUID()}`)),drop=memberActor(await admin.addMember(`Drop-${randomUUID()}`));
-  const exported=(await admin.memberGrants()).filter(id=>id!==ownerKey(drop));
-  expect(await admin.pruneGrants(exported)).toBeGreaterThanOrEqual(1);
-  expect(await admin.hasGrant(keep)).toBe(true);
-  expect(await admin.hasGrant(drop)).toBe(false);
-});
-
 it('marks the single owner as the asker in OIDC/development vaults',async()=>{
   const f=await fixture(admin);
   f.ai.extractions.push(extraction(f.vault,[{predicate:'favorite_color',value:'green',domain:'preferences',quote:'green',value_quote:'green'}]));
@@ -111,11 +103,27 @@ it('does not replay another member\'s result for a reused request UUID',async()=
   await expect(memory.remember(b,'My favorite drink is tea',context,key)).rejects.toMatchObject({code:'idempotency_conflict'});
 });
 
-it('restore invalidates family-vault capture secrets even without receipts',async()=>{
-  const forms=new FormService(memory),actor=memberActor(await admin.addMember(`Restore-${randomUUID()}`));
-  const started=await forms.start(actor,'Restored form','https://forms.example');
-  expect(await invalidateRestoredFamilyVault(admin)).toBe(true);
-  await expect(forms.pair(started.pairing_code,'https://forms.example')).rejects.toMatchObject({code:'invalid_capture_secret'});
+it('revokes family grants and capture credentials across restored vaults without receipts',async()=>{
+  const isolated=new Database({...options,database:'restore-'+randomUUID()});
+  try{
+    await isolated.initialize();
+    const forms=new FormService(new MemoryService(isolated,new ScriptedAI(),'test'));
+    const name='Restore-'+randomUUID(),actor=memberActor(await isolated.addMember(name));
+    const owner={issuer:'oidc',subject:randomUUID(),clientId:'pilot'};
+    await isolated.invite(owner);
+    const family=await forms.start(actor,'Family','https://forms.example');
+    const personal=await forms.start(owner,'Personal','https://forms.example');
+    expect(await resetRestoredAccess(isolated)).toBe(1);
+    expect(await isolated.hasGrant(actor)).toBe(false);
+    expect(await isolated.hasGrant(owner)).toBe(true);
+    for(const draft of [personal,family])
+      await expect(forms.pair(draft.pairing_code,'https://forms.example')).rejects.toMatchObject({code:'invalid_capture_secret'});
+    expect(await resetRestoredAccess(isolated)).toBe(0);
+    const replacement=memberActor(await isolated.addMember(name));
+    await expect(forms.pairAgain(replacement,family.session_id)).resolves.toMatchObject({session_id:family.session_id});
+  }finally{
+    try{await isolated.container.database.delete();}finally{await isolated.close();}
+  }
 });
 
 it('stores only a hashed member key, not the name, on member records',async()=>{

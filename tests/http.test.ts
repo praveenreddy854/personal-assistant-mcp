@@ -1,4 +1,4 @@
-import { beforeAll,afterAll,it,expect } from 'vitest';
+import { beforeAll,afterAll,it,expect,vi } from 'vitest';
 import type { Server } from 'node:http';
 import type { Database } from '../src/db.js';
 import { randomUUID } from 'node:crypto';
@@ -42,7 +42,10 @@ it('serves real SDK initialization, tool discovery, remember and recall over Str
     f.ai.extractions.push(extraction(f.vault,[{predicate:'name',value:'Alex',quote:'Name Alex',value_quote:'Alex'}]));
     const result=await client.callTool({name:'remember',arguments:{text:'Name Alex',context,idempotency_key:randomUUID()}}) as any;
     expect(result.isError).not.toBe(true);expect(result.structuredContent.status).toBe('saved');
-    const recalled=await client.callTool({name:'recall',arguments:{question:'What is my name?',level:0}}) as any;
+    const answer=vi.spyOn(f.ai,'answer');
+    const recalled=await client.callTool({name:'recall',arguments:{question:'What is my name?',level:0,as_of:'2021-01-01'}}) as any;
+    expect(answer).toHaveBeenCalledWith('What is my name?',0,expect.any(Array),'2021-01-01');
+    answer.mockRestore();
     expect(recalled.structuredContent.evidence).toHaveLength(1);
     expect(recalled.structuredContent.claims[0].value).toBe('Alex');
     expect(JSON.stringify(recalled)).not.toContain('embedding');
