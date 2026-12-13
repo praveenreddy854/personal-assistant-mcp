@@ -330,12 +330,15 @@ export class MemoryService {
     await this.db.bump(tx);return {status:'form_forgotten',receipt_id:receipt,removed_claims:dependent.length};
   }
   async recall(actor:Actor,question:string,level:number,options:{domain?:string;as_of?:string;include_corrections?:boolean}={}){
-    const embedding=await this.ai.embed(question),words=tokens(question).slice(0,32);
+    const words=tokens(question).slice(0,32);
+    // Authorize before contacting the provider. Reuse the vector on a vault read retry.
+    let embedding:number[]|undefined;
     const records=await this.db.withVault(actor,false,async tx=>{
       const status=options.include_corrections?{}:{status:['active','historical']};
       const filter:Query={where:{...status,...(options.domain?{domain:canonical(options.domain)}:{})},asOf:options.as_of};
       const keyword=words.length?await tx.find('claims',{...filter,terms:words,limit:200}):[];
       keyword.sort((a,b)=>words.filter(word=>b.search_tokens?.includes(word)).length-words.filter(word=>a.search_tokens?.includes(word)).length);
+      embedding??=await this.ai.embed(question);
       const semantic=await tx.semantic(embedding,this.embeddingVersion,filter,60),scores=new Map<string,{claim:any;score:number}>();
       for(const list of [keyword.slice(0,60),semantic])for(const [index,claim] of list.entries()){const row=scores.get(claim.id)??{claim,score:0};row.score+=1/(61+index);scores.set(claim.id,row);}
       const seeds=[...scores.values()].sort((a,b)=>b.score-a.score).slice(0,80).map(row=>row.claim);
