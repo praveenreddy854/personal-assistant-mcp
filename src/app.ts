@@ -10,6 +10,12 @@ import { FormService } from './forms.js';
 import { MemoryError, requireThat } from './errors.js';
 
 const requestKey=z.uuid();
+function identityInfo(actor:Actor){
+  const {issuer,subject}=actor;
+  const instruction=issuer==='family-token'?'Signed in to the shared family vault.':
+    'Give this stable identity to the pilot administrator for invitation. No vault data is available until invited.';
+  return {issuer,subject,instruction};
+}
 function toolError(error:unknown) {
   if(error instanceof MemoryError) return {code:error.code,message:error.message,retryable:['concurrent_change','stale_proposal','ai_unavailable','stale_form'].includes(error.code)};
   if(error instanceof z.ZodError) return {code:'invalid_input',message:error.issues.map(i=>`${i.path.join('.')}: ${i.message}`).join('; ')};
@@ -28,7 +34,7 @@ For form filling, start_form and pair the browser integration so manual edits ar
   server.registerTool('whoami',{
     description:'Show the verified memory identity for pilot invitation. This does not expose a token or any vault contents.',
     inputSchema:{},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}
-  },()=>run(async()=>({issuer:actor.issuer,subject:actor.subject,instruction:'The pilot administrator can invite this stable identity with the invite command.'})));
+  },()=>run(async()=>identityInfo(actor)));
   server.registerTool('remember',{
     description:'Remember an original user statement. Service interprets it and saves supported new facts. Edits return an exact approval proposal; pending facts are excluded from recall. Reuse the same idempotency key when retrying.',
     inputSchema:{text:z.string().min(1).max(100000),context:ContextSchema,idempotency_key:requestKey},
@@ -94,6 +100,7 @@ export function createApp(config:Config,memory:MemoryService,options:{authentica
   });
   app.get('/healthz',(_req,res)=>res.json({status:'ok'}));
   app.get(['/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'],(_req,res)=>{
+    if(config.AUTH_MODE==='token'){res.status(404).json({code:'oauth_not_supported'});return;}
     requireThat(config.AUTH_MODE==='development'||config.AUTHORIZATION_SERVER,'serving_paused','OAuth configuration is pending; memory serving remains paused.',503);
     res.json({
     resource:`${config.PUBLIC_URL}/mcp`,authorization_servers:[config.AUTHORIZATION_SERVER??'https://example.invalid/local-only'],
@@ -124,8 +131,7 @@ export function createApp(config:Config,memory:MemoryService,options:{authentica
       res.locals.actor=await authenticate(req); next();
     } catch(error) {next(error);}
   };
-  app.get('/api/identity',identity,(req,res)=>res.json({issuer:res.locals.actor.issuer,subject:res.locals.actor.subject,
-    instruction:'Give this stable identity to the pilot administrator for invitation. No vault data is available until invited.'}));
+  app.get('/api/identity',identity,(_req,res)=>res.json(identityInfo(res.locals.actor)));
   app.use('/mcp',identity);
   app.post('/mcp',async(req,res,next)=>{
     const server=createMcp(res.locals.actor,memory,forms);

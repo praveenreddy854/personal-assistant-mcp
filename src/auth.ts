@@ -11,7 +11,7 @@ export function authenticator(config: Config,verificationKeys?:JWTVerifyGetKey,h
   return async request => {
     requireThat(config.servingEnabled,'serving_paused','Memory serving is paused for initialization or restore verification.',503);
     const token = /^Bearer (\S+)$/i.exec(request.header('Authorization') ?? '')?.[1];
-    if (!token) throw new MemoryError('unauthorized','Connect this client using OAuth before accessing memory.',401);
+    if (!token) throw new MemoryError('unauthorized',config.AUTH_MODE==='oidc'?'Connect this client using OAuth before accessing memory.':'A bearer token is required.',401);
     if (config.AUTH_MODE === 'development') {
       const actual = Buffer.from(token), expected = Buffer.from(config.DEV_TOKEN!);
       requireThat(actual.length === expected.length && timingSafeEqual(actual,expected),'unauthorized','Invalid local development token.',401);

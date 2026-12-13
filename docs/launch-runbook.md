@@ -288,7 +288,7 @@ export PUBLIC_URL='https://examplememory-abc123.azurewebsites.net'
 npm run smoke:functions
 ```
 
-Use a token obtained through the registered delegated flow. An Azure CLI management token, Function key, Google ID token or service-principal token does not replace it.
+For family mode, set `AUTH_MODE=token` and provide `MEMORY_TOKEN` through the private environment. The smoke check skips OAuth discovery and verifies a family identity. For OIDC, set `AUTH_MODE=oidc` and use a token obtained through the registered delegated flow. An Azure CLI management token, Function key, Google ID token or service-principal token does not replace it.
 
 ## 10. Verify form capture and forgetting
 
