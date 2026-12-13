@@ -46,14 +46,7 @@ jobs:
           az bicep build --file infra/main.bicep --outfile "$RUNNER_TEMP/memory.json"
           jq -e '.parameters.authMode.allowedValues | index("token") != null' "$RUNNER_TEMP/memory.json"
           jq -e '.resources[] | select(.type == "Microsoft.Web/sites/config") | .properties.AUTH_MODE == "[parameters(\u0027authMode\u0027)]"' "$RUNNER_TEMP/memory.json"
-      - name: Generate isolated client packages
-        run: MEMORY_URL=https://memory.example/mcp npm run package:plugins
-      - name: Install generated plugin in an isolated Copilot CLI home
-        env:
-          COPILOT_AUTO_UPDATE: 'false'
+      - run: npm ci && npm run build
+      - name: Check native plugin installation and authenticated MCP requests
         run: |
-          export COPILOT_HOME="$RUNNER_TEMP/copilot"
-          npx --yes --package=@github/copilot@1.0.125 copilot plugin install ./artifacts/client-plugins/plugins/copilot
-          npx --yes --package=@github/copilot@1.0.125 copilot plugin list | grep -F personal-memory
-      - name: Validate generated extension with Gemini CLI
-        run: npx --yes --package=@google/gemini-cli@0.73.0 gemini extensions validate ./artifacts/client-plugins
+          npx --yes --package=@github/copilot@1.0.125 --package=@google/gemini-cli@0.73.0 -- node tests/native-clients.mjs
