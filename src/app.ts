@@ -46,7 +46,7 @@ For form filling, start_form and pair the browser integration so manual edits ar
     annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}
   },args=>run(()=>memory.recall(actor,args.question,args.level,args)));
   server.registerTool('forget',{
-    description:'Propose forgetting precisely selected claim IDs, including their corrected versions and source value spans. Resolve scope through recall first. Always inspect the preview; a broader proposal than the original user instruction needs separate permission. Does not delete until decide_change approves.',
+    description:'Propose forgetting precisely selected claim IDs, including their corrected versions, source value spans and listed form fields with all revisions. Resolve scope through recall first. Always inspect the preview; a broader proposal than the original user instruction needs separate permission. Does not delete until decide_change approves.',
     inputSchema:{claim_ids:z.array(z.uuid()).min(1).max(100),user_request:z.string().min(1).max(4000)},
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}
   },args=>run(()=>memory.proposeForget(actor,args.claim_ids,args.user_request)));

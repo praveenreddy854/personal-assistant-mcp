@@ -128,3 +128,24 @@ it.each([false,true])('discards a correction unless independently supported (oth
   const recalled=await f.memory.recall(f.actor,'What is my name?',2);
   expect(recalled.claims.map(c=>c.value)).toEqual(independent?['Jamie']:[]);
 });
+
+it('makes a forget approval stale if a draft field is added or changed after preview',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'birthday',value:'May 12',quote:'May 12',value_quote:'May 12'}]));
+  const saved=await f.memory.remember(f.actor,'Birthday May 12',context,randomUUID()) as any;
+  const session=await paired();
+  const preview=()=>f.memory.proposeForget(f.actor,saved.claim_ids,'Forget birthday') as Promise<any>;
+  const approve=(proposal:any)=>f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget birthday');
+  const first=await preview();
+  expect(first.preview.fields_including_revisions).toEqual([]);
+  await f.forms.capture(session.capture_token,{events:[event('May 12',1,'DOB')]});
+  await expect(approve(first)).rejects.toMatchObject({code:'stale_proposal'});
+  const second=await preview();
+  expect(second.preview.fields_including_revisions).toMatchObject([{session_id:session.session_id,label:'DOB',revision:1}]);
+  await f.forms.capture(session.capture_token,{events:[event('May 21',2,'DOB')]});
+  await expect(approve(second)).rejects.toMatchObject({code:'stale_proposal'});
+  expect(await rows(f,'form_revisions')).toHaveLength(2);
+  expect(await rows(f,'claims')).toHaveLength(1);
+  await approve(await preview());
+  expect(await rows(f,'form_revisions')).toHaveLength(0);
+  expect(JSON.stringify(await rows(f,'deletion_receipts'))).not.toContain('DOB');
+});
