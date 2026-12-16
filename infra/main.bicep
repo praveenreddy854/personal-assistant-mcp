@@ -7,7 +7,7 @@ param prefix string = 'personalmemory'
 param authIssuer string = ''
 @description('oidc: OAuth sign-in with one vault per identity. token: family tokens sharing one vault.')
 @allowed(['oidc', 'token'])
-param authMode string = 'oidc'
+param authMode string = 'token'
 param authAudience string = ''
 param authJwksUrl string = ''
 param authorizationServer string = ''

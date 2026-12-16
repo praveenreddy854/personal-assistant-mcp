@@ -1,3 +1,4 @@
+import { rebuildViews } from './views.js';
 import { CosmosClient, VectorIndexType,VectorEmbeddingDataType,VectorEmbeddingDistanceFunction, type Container, type OperationInput } from '@azure/cosmos';
 import { DefaultAzureCredential } from '@azure/identity';
 import { createHash,randomBytes,randomUUID } from 'node:crypto';
@@ -5,10 +6,10 @@ import { gzipSync,gunzipSync } from 'node:zlib';
 import type { Actor } from './models.js';
 import { MemoryError,requireThat } from './errors.js';
 
-export type Kind='entities'|'claims'|'sources'|'claim_evidence'|'form_sessions'|'form_fields'|'form_revisions'|'proposals'|'operations'|'deletion_receipts'|'field_tombstones';
+export type Kind='views'|'entities'|'claims'|'sources'|'claim_evidence'|'form_sessions'|'form_fields'|'form_revisions'|'proposals'|'operations'|'deletion_receipts'|'field_tombstones';
 type Row=Record<string,any>;
 type Filters=Record<string,unknown|unknown[]>;
-export type Query={where?:Filters;or?:Filters[];terms?:string[];asOf?:string;relationshipsOnly?:boolean;orderBy?:string;descending?:boolean;limit?:number};
+export type Query={where?:Filters;or?:Filters[];terms?:string[];labels?:string[];excludeRemoved?:boolean;asOf?:string;relationshipsOnly?:boolean;orderBy?:string;descending?:boolean;limit?:number};
 type Head={id:'vault';vault_id:string;owner_key:string;revision:number;active:boolean;maintenance?:{job_id:string;next:number};_etag?:string};
 export type DatabaseOptions={endpoint:string;database?:string;container?:string;directoryContainer?:string;key?:string;batchSize?:number};
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
@@ -28,6 +29,8 @@ const equal=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const match=(data:Row,filters:Filters={})=>Object.entries(filters).every(([key,value])=>Array.isArray(value)?value.some(v=>equal(data[key],v)):equal(data[key],value));
 function matches(data:Row,query:Query){return match(data,query.where)&&(!query.or?.length||query.or.some(f=>match(data,f)))&&
   (!query.terms?.length||query.terms.some(term=>data.search_tokens?.includes(term)))&&
+  (!query.excludeRemoved||data.removed!==true)&&
+  (!query.labels?.length||query.labels.some(label=>data.label?.toLowerCase().includes(label.toLowerCase())))&&
   (!query.asOf||((!data.valid_from||data.valid_from<=query.asOf)&&(!data.valid_to||data.valid_to>query.asOf)))&&(!query.relationshipsOnly||data.object_id!=null);}
 function predicate(kind:Kind,vault:string,query:Query){
   const parameters:{name:string;value:any}[]=[{name:'@kind',value:kind},{name:'@vault',value:vault}];
@@ -37,6 +40,8 @@ function predicate(kind:Kind,vault:string,query:Query){
   const parts=['c.kind=@kind','c.vault_id=@vault',filters(query.where??{})];
   if(query.or?.length)parts.push(`(${query.or.map(f=>`(${filters(f)})`).join(' OR ')})`);
   if(query.terms?.length)parts.push(`(${query.terms.map(term=>`ARRAY_CONTAINS(c.data.search_tokens,${param(term)})`).join(' OR ')})`);
+  if(query.excludeRemoved)parts.push('(NOT IS_DEFINED(c.data.removed) OR c.data.removed=false)');
+  if(query.labels?.length)parts.push(`(${query.labels.map(label=>`CONTAINS(c.data.label,${param(label)},true)`).join(' OR ')})`);
   if(query.asOf){const date=param(query.asOf);parts.push(`(IS_NULL(c.data.valid_from) OR c.data.valid_from<=${date}) AND (IS_NULL(c.data.valid_to) OR c.data.valid_to>${date})`);}
   if(query.relationshipsOnly)parts.push('NOT IS_NULL(c.data.object_id)');
   return {parameters,where:parts.join(' AND '),order:query.orderBy?` ORDER BY ${path(query.orderBy)} ${query.descending?'DESC':'ASC'}`:''};
@@ -125,6 +130,11 @@ export class Database {
       const head=await this.read(this.container,'vault',vault) as Head|undefined;
       if(!head?.maintenance)return head;
       const job=await this.read(this.container,head.maintenance.job_id,vault);
+      if(!job){
+        // Another worker may already have committed the last chunk and removed the journal.
+        const latest=await this.read(this.container,'vault',vault);
+        if(latest&&latest._etag!==head._etag)continue;
+      }
       requireThat(job,'store_integrity','A pending journal is missing; keep serving disabled and repair the store.',503);
       const actions=unpack(job.payload) as OperationInput[];
       requireThat(Array.isArray(actions)&&actions.length===job.action_count,'store_integrity','The pending journal failed validation.',503);
@@ -145,7 +155,12 @@ export class Database {
     for(let attempt=0;attempt<4;attempt++){
       const head=await this.recover(vault);
       requireThat(head&&(head.active||allowInactive)&&(!expectedOwner||head.owner_key===expectedOwner),'not_invited','This identity has not been invited, or its access was revoked.',403);
-      const tx=new Tx(this,head),result=await run(tx),actions=[...tx.changes.values()];
+      const tx=new Tx(this,head),result=await run(tx);
+      // Include both projections in the same conditional commit (or journal)
+      // as the revision. Draft checkpoints and operation leases skip this work.
+      if(write&&tx.revision===head.revision&&[...tx.changes.keys()].some(k=>k.startsWith('claims_')))tx.revision++;
+      if(write&&tx.revision!==head.revision)await rebuildViews(tx);
+      const actions=[...tx.changes.values()];
       try{
         if(!write||(!actions.length&&tx.revision===head.revision)){
           requireThat(!actions.length,'read_only_transaction','A read operation attempted to change the store.',500);
@@ -157,7 +172,18 @@ export class Database {
         if(actions.length<=this.batchSize&&bytes(actions)<1700000)
           await this.batch(vault,[{operationType:'Replace',id:'vault',ifMatch:head._etag,resourceBody:updated},...actions]);
         else{
-          const payload=pack(actions);requireThat(payload.length<1750000&&bytes(actions)<32*1024*1024,'change_too_large','This change exceeds the journal size limit. Narrow the operation; no partial data was saved.');
+          let payload=pack(actions);
+          if(payload.length>=1750000||bytes(actions)>=32*1024*1024){
+            // Never block a large forget or restore solely because of derived data.
+            // Overwrite both projections with empty invalidations in this journal.
+            for(const action of actions){
+              if(action.operationType==='Upsert'&&action.resourceBody.kind==='views'){
+                action.resourceBody.data={id:(action.resourceBody.data as Row).id,revision:tx.revision};
+              }
+            }
+            payload=pack(actions);
+          }
+          requireThat(payload.length<1750000&&bytes(actions)<32*1024*1024,'change_too_large','This change exceeds the journal size limit. Narrow the operation; no partial data was saved.');
           const id=`journal_${randomUUID()}`;updated.maintenance={job_id:id,next:0};
           await this.batch(vault,[{operationType:'Replace',id:'vault',ifMatch:head._etag,resourceBody:updated},
             {operationType:'Create',resourceBody:{id,vault_id:vault,kind:'journal',payload,action_count:actions.length}}]);

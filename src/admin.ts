@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { AggregateAuthenticationError } from '@azure/identity';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { Database } from './db.js';
@@ -37,4 +38,12 @@ async function main(){
     }else throw new Error('Use initialize, invite, add-member, remove-member, export-deletions or restore-deletions');
   }finally{await db.close();}
 }
-main().catch(error=>{console.error(error.message);process.exitCode=1;});
+main().catch(error=>{
+  if(error instanceof AggregateAuthenticationError){
+    console.error('No Azure credential was available for Cosmos DB. MCP member tokens cannot authenticate database administration.');
+    if(process.platform==='darwin' && error.message.includes('Azure CLI could not be found'))
+      console.error('Install Azure CLI on macOS with `brew install azure-cli`.');
+    console.error('Run `az login` in the resource tenant or use a managed identity on a private runner. Verify private network access and Cosmos data roles with `npm run db:initialize` before retrying.');
+  }else console.error(error.message);
+  process.exitCode=1;
+});

@@ -2,7 +2,9 @@
 
 Guidance checked against vendor documentation on 2026-11-16. All environment names, IDs, domains and addresses in this document are dummy examples. Substitute real values only in an ignored local record, private runner environment or client configuration. This is a procedure, not evidence that an environment has passed it.
 
-**Family token mode:** if you deploy with `AUTH_MODE=token`, skip steps 1–4 (Google, External ID, client registrations and OAuth checks). In step 5, set `AUTH_MODE=token` instead of `oidc` and omit the `AUTH_*`/`AUTHORIZATION_SERVER` settings. Complete step 6, then add members with `npm run add-member -- <name>` from that private administration runner. Run step 7's `SERVING_ENABLED=true` command (skip its OAuth/invite checks; an unknown token must get HTTP 401). Then connect clients as described in the README under [Connect a client](../README.md#connect-a-client). Steps 9–11 still apply; use a member token instead of an OAuth token when verifying. Set the `authMode` parameter to `token` in the local deployment parameter file too (`"authMode": { "value": "token" }`), because a full redeployment rewrites app settings from Bicep and sets serving back to false; re-run the step 7 enable command after any redeployment.
+**Family tokens are the default.** Full infrastructure deployments use `AUTH_MODE=token` unless overridden and reset `SERVING_ENABLED=false`. For an existing Function App, check both settings under **Settings → Environment variables → App settings**. Code-only deployments preserve existing settings.
+
+For tokens, skip the OAuth steps and start at [step 6](#6-establish-private-database-administration). Verify Cosmos and run `npm run add-member -- <name>` on that runner. Save the token privately. Use the enable command in step 7 and check that an unknown token returns 401. Follow the [client setup](../README.md#connect-a-client) and verify steps 9–11 with a member token. For separate OIDC vaults, explicitly set `authMode` to `oidc` in the deployment parameters and follow the full procedure.
 
 Use this after [infrastructure and code deployment](deployment.md). The sequence is: Google federation, API/client registrations, OAuth compatibility, private administration, authenticated onboarding, live verification, then normal use.
 
@@ -138,6 +140,8 @@ Use an existing trusted runner connected to the Function VNet, a peered network 
 If no connected runner exists, create a dedicated temporary Linux administrative VM in a new subnet of the same VNet, such as `admin` with `10.40.3.0/24` after checking for address overlap. Do not use the delegated `functions` subnet or the `private-endpoints` subnet. Give the VM a system-assigned identity, leave public inbound access disabled and connect through an available Bastion/private route. A VM and any Bastion service introduce separate Azure costs; retain them only as long as needed.
 
 On the runner, install Node.js 22+, npm and the current project source/package lock; run `npm ci`. For human Azure CLI authentication, install Azure CLI and sign in to the resource tenant. For a VM identity, `DefaultAzureCredential` can obtain its managed identity directly. A managed identity needs no Cosmos password or account key.
+
+If `add-member` reports `ChainedTokenCredential authentication failed`, the SDK could not acquire an Azure identity. On a VNet-connected Mac with Homebrew, install the Azure CLI with `brew install azure-cli`, then run `az login` in the resource tenant and confirm the subscription using `az account show`. A portal login alone does not sign the CLI in. On a managed-identity runner, verify the identity is assigned. Keep serving paused during setup.
 
 ### Grant the separate principal the required data roles
 

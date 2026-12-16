@@ -7,7 +7,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     PORT: z.coerce.number().int().positive().default(3000),
     PUBLIC_URL: z.url(), COSMOS_ENDPOINT:z.url(), COSMOS_DATABASE:z.string().default('memory'),
     COSMOS_CONTAINER:z.string().default('vaults'), COSMOS_DIRECTORY_CONTAINER:z.string().default('identities'), COSMOS_KEY:z.string().optional(),
-    AUTH_MODE: z.enum(['oidc', 'development', 'token']).default('oidc'),
+    AUTH_MODE: z.enum(['oidc', 'development', 'token']).default('token'),
     DEV_TOKEN: z.string().optional(), AUTH_ISSUER: z.string().optional(),
     AUTH_AUDIENCE: z.string().optional(), AUTH_JWKS_URL: z.string().optional(),
     AUTHORIZATION_SERVER: z.string().optional(), AUTH_SCOPE: z.string().default('memory.access'),
@@ -17,7 +17,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     AZURE_OPENAI_CHAT_DEPLOYMENT: z.string().optional(),
     AZURE_OPENAI_EMBEDDING_DEPLOYMENT: z.string().optional(),
     EMBEDDING_VERSION: z.string().default('memory-embedding-v1'),
-    SERVING_ENABLED: z.enum(['true','false']).default('true'),
+    SERVING_ENABLED: z.enum(['true','false']).default('false'),
     AZURE_OPENAI_API_KEY: z.string().optional()
   });
   const c = schema.parse(env);

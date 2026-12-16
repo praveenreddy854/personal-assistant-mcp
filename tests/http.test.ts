@@ -15,7 +15,7 @@ beforeAll(async()=>{
   const keys=await generateKeyPair('RS256'),jwk=await exportJWK(keys.publicKey);jwk.kid='test';
   sign=(aud='memory-api',scope='memory.access')=>new SignJWT({oid:f.actor.subject,azp:f.actor.clientId,scp:scope}).setProtectedHeader({alg:'RS256',kid:'test'}).setIssuer(f.actor.issuer).setAudience(aud).setSubject('pairwise-subject').setIssuedAt().setExpirationTime('10m').sign(keys.privateKey);
   token=await sign();
-  const config=loadConfig({NODE_ENV:'test',PUBLIC_URL:'http://127.0.0.1:3000',...cosmosEnv,AUTH_MODE:'oidc',AUTH_ISSUER:f.actor.issuer,AUTH_AUDIENCE:'memory-api',AUTH_JWKS_URL:'https://identity.example/keys',AUTHORIZATION_SERVER:f.actor.issuer});
+  const config=loadConfig({NODE_ENV:'test',PUBLIC_URL:'http://127.0.0.1:3000',...cosmosEnv,SERVING_ENABLED:'true',AUTH_MODE:'oidc',AUTH_ISSUER:f.actor.issuer,AUTH_AUDIENCE:'memory-api',AUTH_JWKS_URL:'https://identity.example/keys',AUTHORIZATION_SERVER:f.actor.issuer});
   const app=createApp(config,f.memory,{authenticate:authenticator(config,createLocalJWKSet({keys:[jwk]}))});
   server=app.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
   base=`http://127.0.0.1:${(server.address() as any).port}`;config.PUBLIC_URL=base;

@@ -61,10 +61,14 @@ it('form finalization does not bypass existing-fact approval; further edits inva
   await f.forms.capture(session.capture_token,{events:[event('Alexis',2)]});
   await expect(f.memory.decide(f.actor,pending.proposal_id,'approve','Use Alexandra')).rejects.toMatchObject({code:'stale_form'});
 });
-it('forgetting purges recognized draft-field revisions and blocks replay resurrection',async()=>{
+it.each([
+  {label:'Date of birth'},
+  {label:'Personal details – Date of birth',leaf_label:'Date of birth'},
+  {label:'Personal details – Date of birth'}
+])('forgetting purges recognized draft-field revisions and blocks replay for $label',async labels=>{
   f.ai.extractions.push(extraction(f.vault,[{predicate:'date_of_birth',value:'May 12',quote:'Birthday May 12',value_quote:'May 12'}]));
   const original=await f.memory.remember(f.actor,'Birthday May 12',context,randomUUID()) as any;
-  const session=await paired(),birth={...event('May 12'),label:'Date of birth'};
+  const session=await paired(),birth={...event('May 12'),...labels};
   await f.forms.capture(session.capture_token,{events:[birth]});
   const pending=await f.memory.proposeForget(f.actor,original.claim_ids,'Forget birthday');
   await f.memory.decide(f.actor,pending.proposal_id,'approve','Forget birthday');
@@ -73,6 +77,32 @@ it('forgetting purges recognized draft-field revisions and blocks replay resurre
   await expect(f.forms.capture(session.capture_token,{events:[birth]})).rejects.toMatchObject({code:'forgotten_field'});
   expect((await rows(f,'form_revisions')).length).toBe(0);
 });
+it('removes the whole coded answer while preserving unrelated evidence in a shared form source',async()=>{
+  const session=await paired(),key=randomUUID();
+  const choice={...event('PEN',1,'Allergy'),display:'Penicillin'};
+  const other={...event('English',2,'Language'),field_key:randomUUID()};
+  await f.forms.capture(session.capture_token,{events:[choice,other]});
+  await f.forms.finalize(f.actor,session.session_id,context,key);
+  await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+  f.ai.extractions.push(extraction(f.vault,[
+    {predicate:'allergy',value:'Penicillin',quote:'Penicillin',value_quote:'Penicillin'},
+    {predicate:'language',value:'English',quote:'English',value_quote:'English'}
+  ]));
+  const saved=await f.forms.finalize(f.actor,session.session_id,context,key) as any;
+  expect(saved.status).toBe('saved');
+  const [source]=await rows(f,'sources');
+  expect(source.text).toContain('"PEN"');
+  expect(source.text).toContain('"Penicillin"');
+  const proposal=await f.memory.proposeForget(f.actor,[saved.claim_ids[0]],'Forget allergy');
+  await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget allergy');
+  const [remaining]=await rows(f,'sources');
+  expect(remaining.text).toContain('English');
+  expect(remaining.text).not.toMatch(/PEN|Penicillin/);
+  expect(await rows(f,'claim_evidence')).toMatchObject([{quote:'English'}]);
+  expect(await rows(f,'form_fields')).toMatchObject([{value:'English'}]);
+  expect(await rows(f,'form_revisions')).toMatchObject([{value:'English'}]);
+});
+
 it('supports re-pairing an unfinished form and revokes the previous capture token',async()=>{
   const session=await paired(),again=await f.forms.pairAgain(f.actor,session.session_id);
   const pair=await f.forms.pair(again.pairing_code,'https://forms.example');

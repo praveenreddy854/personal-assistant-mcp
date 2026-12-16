@@ -50,6 +50,12 @@ test('region change refuses an in-place move of existing networking',()=>withPar
   const calls=[];await assert.rejects(deploy(['--resource-group','rg','--parameters',file,'--location','centralus'],{runner:runner(calls,{group:()=> 'true',resource:()=>JSON.stringify([{name:'personalmemory-vnet',type:'Microsoft.Network/virtualNetworks',location:'eastus2'}])}),log(){}}),/cannot be moved/);
   assert(!calls.some(c=>c.command==='npm'||c.args[0]==='deployment'));
 }));
+test('Azure defaults to member tokens with serving paused',async()=>{
+  const template=await readFile(new URL('../infra/main.bicep',import.meta.url),'utf8');
+  assert.match(template,/param authMode string = 'token'/);
+  assert.match(template,/AUTH_MODE: authMode/);
+  assert.match(template,/SERVING_ENABLED: 'false'/);
+});
 test('Cosmos infrastructure enforces private keyless storage and scoped runtime permissions',async()=>{
   const template=await readFile(new URL('../infra/main.bicep',import.meta.url),'utf8');
   for(const required of ["name: 'EnableServerless'","name: 'EnableNoSQLVectorSearch'","defaultConsistencyLevel: 'Strong'","disableLocalAuth: true","publicNetworkAccess: 'Disabled'","scope: '${cosmos.id}/dbs/${database.name}/colls/${vaults.name}'","scope: '${cosmos.id}/dbs/${database.name}/colls/${identities.name}'","paths: ['/vault_id']","dimensions: 1536"])assert(template.includes(required),required);

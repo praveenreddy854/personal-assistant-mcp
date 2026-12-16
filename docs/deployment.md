@@ -10,9 +10,11 @@ Follow the [launch runbook](launch-runbook.md) for detailed Google federation, O
 - Azure CLI, a current Bicep compiler, Node.js 22, npm, and current Azure Functions Core Tools.
 - Register `Microsoft.App` in the target subscription before using Functions VNet integration. This supporting provider is not automatically registered by the template. The deployment helper checks registration and conflicting VNet locations before building or creating resources. Cosmos serverless/vector availability is validated by the Azure deployment.
 - An Azure OpenAI account in the same subscription, with a structured-output chat deployment and a 1536-dimensional embedding deployment. Set `modelResourceGroup` if reusing an account in another resource group. Deployment names default to `memory-reasoning` and `memory-embedding`. The code does not assume a particular model version.
-- A Microsoft Entra External ID external tenant with Google as the only enabled sign-in provider for this application’s browser-delegated user flow. [Microsoft configuration guidance](https://learn.microsoft.com/en-us/entra/external-id/customers/concept-authentication-methods-customers)
+- For OIDC only, a Microsoft Entra External ID external tenant with Google as the only enabled sign-in provider for this application’s browser-delegated user flow. [Microsoft configuration guidance](https://learn.microsoft.com/en-us/entra/external-id/customers/concept-authentication-methods-customers)
 
-## OAuth configuration
+## OAuth configuration (optional)
+
+The default is a shared family vault with member tokens. For that mode, skip to [provisioning](#provision-and-initialize). For private per-identity vaults, explicitly set `authMode` to `oidc` in your deployment parameters and follow this section.
 
 Register the memory service as an API and expose the delegated scope `memory.access`. Require authorization-code flow with PKCE/S256 and v2 resource access tokens. The default Entra API URI `api://API_CLIENT_ID` gives the requested scope `api://API_CLIENT_ID/memory.access`; the canonical HTTPS `/mcp` resource URL is advertised separately. Copy the exact issuer and signing-key URL from trusted discovery rather than constructing them from a tenant-name example.
 
@@ -43,7 +45,7 @@ Client product availability, settings, and callbacks can change. The repository�
 
 ## Provision and initialize
 
-Create a private parameter file from `infra/parameters.example.json`, with your existing model resource/deployment names and actual OAuth settings. No database password or account key is required. Use a dedicated resource group, such as the dummy name `example-memory-rg`, to isolate the deployment from other workloads.
+Create a private parameter file from `infra/parameters.example.json`, with your existing model resource/deployment names and, for OIDC only, the `authIssuer`, `authAudience`, `authJwksUrl`, `authorizationServer` and `authRequestScope` parameters. No database password or account key is required. Use a dedicated resource group, such as the dummy name `example-memory-rg`, to isolate the deployment from other workloads.
 
 ```sh
 npm run deploy:azure -- --resource-group example-memory-rg --parameters memory.parameters.local.json --dry-run
@@ -56,7 +58,7 @@ Bicep provisions Cosmos DB for NoSQL serverless (no provisioned RU/s), Strong co
 
 The Function managed identity gets Cosmos Data Contributor only on `/dbs/memory/colls/vaults` and Cosmos Data Reader only on `/dbs/memory/colls/identities`. It also receives access to host deployment storage and the existing Azure OpenAI account (including a different resource group). The application owns vault scoping inside the memory container; these roles do not enforce per-user row isolation.
 
-The initial deployment sets `SERVING_ENABLED=false`. Infrastructure and the paused server can bootstrap with empty OAuth values. The health endpoint runs; memory/capture endpoints and incomplete OAuth discovery return 503 until configuration is complete. Enabling serving requires all trusted OAuth settings. The Google-federated tenant, model deployments and quotas remain prerequisites.
+Full deployments default to `AUTH_MODE=token` and set `SERVING_ENABLED=false`. While paused, health remains available and memory and capture requests return 503. Token mode disables OAuth discovery. OIDC mode requires complete trusted OAuth settings before enabling serving.
 
 Set `COSMOS_ENDPOINT` to the deployment output and `COSMOS_DATABASE=memory` on a trusted administrative runner connected to the VNet (VPN, peered network, or a private CI runner). Ordinary Cloud Shell and your laptop cannot reach the private endpoint without connectivity. Use Entra credentials through `DefaultAzureCredential` (`az login` locally or managed/workload identity in CI); do not set `COSMOS_KEY` in Azure.
 
@@ -70,7 +72,9 @@ npm run db:initialize
 
 Bicep creates cloud containers. `db:initialize` verifies partition keys, vector policy and Strong account consistency; it creates containers only for the local emulator. No SQL migration is needed. Role assignments may take time to propagate. Confirm private DNS resolves the endpoint privately from the Function and admin runner, and verify the runtime cannot write the directory before enabling serving.
 
-From that runner, `--initialize` verifies the containers before publishing; `--initialize --enable-serving` also enables serving at the end. If initialized separately and OAuth/invitations are verified, use `--store-ready --enable-serving`. The helper refuses an initialization endpoint that differs from this deployment. It does not load a development `.env`.
+For token mode, run `npm run add-member -- <name>` on the private runner after initialization and save the resulting token securely before enabling serving.
+
+From that runner, `--initialize` verifies the containers before publishing; `--initialize --enable-serving` also enables serving at the end. If initialized separately and authentication is verified, use `--store-ready --enable-serving`. The helper refuses an initialization endpoint that differs from this deployment. It does not load a development `.env`.
 
 For subsequent code-only updates, preserving infrastructure and the serving setting:
 
@@ -80,13 +84,13 @@ npm run deploy:azure -- --resource-group example-memory-rg --code-only --functio
 
 Code-only initialization additionally requires `--cosmos-endpoint https://COSMOS_ACCOUNT.documents.azure.com/`. Use `--skip-tests` only for an artifact already validated by your pipeline. `test:deploy` verifies helper behavior with a controlled CLI; it does not create cloud resources.
 
-Set `PUBLIC_URL` to the exact deployed hostname, and confirm issuer, audience, scope and metadata. Configure `ALLOWED_ORIGINS` only for browser clients that send an Origin header. Native/cloud MCP clients usually do not need browser CORS access. After configuration and store verification, enable serving:
+Set `PUBLIC_URL` to the exact deployed hostname, and for OIDC confirm issuer, audience, scope and metadata. Configure `ALLOWED_ORIGINS` only for browser clients that send an Origin header. Native/cloud MCP clients usually do not need browser CORS access. After configuration and store verification, enable serving:
 
 ```sh
 az functionapp config appsettings set --resource-group example-memory-rg --name FUNCTION_APP_NAME --settings SERVING_ENABLED=true
 ```
 
-Connect a pilot client through Google and call `whoami`. The administrator invites its verified issuer/subject pair from the private runner:
+For OIDC only, connect a pilot client through Google and call `whoami`. The administrator invites its verified issuer/subject pair from the private runner:
 
 ```sh
 npm run invite -- ISSUER STABLE_SUBJECT OPTIONAL_DISPLAY_EMAIL
@@ -96,8 +100,8 @@ Uninvited identities can obtain their own identity for onboarding but cannot acc
 
 ## Verify the deployment
 
-1. Confirm anonymous protected requests return 401 and point to the correct discovery document.
-2. Obtain an access token through the registered OAuth client and run `npm run smoke:functions` with `PUBLIC_URL` and `MCP_ACCESS_TOKEN` set. The smoke test reads no private memories.
+1. Confirm anonymous protected requests return 401. OIDC responses should also point to the discovery document.
+2. Run `npm run smoke:functions` with `PUBLIC_URL` and `MEMORY_TOKEN` set for family mode. For OIDC, set `AUTH_MODE=oidc` and supply an OAuth access token in `MCP_ACCESS_TOKEN`. The smoke test reads no private memories.
 3. From each signed-in target client, remember a synthetic fact, recall its evidence, correct it, and approve the exact proposal.
 4. Pair the extension with a synthetic HTML form, edit manually, disconnect/reconnect, and finalize. Confirm that a changed field invalidates an older checkpoint/proposal.
 5. Forget that test fact and confirm old MCP request UUIDs and queued field events cannot restore it.
