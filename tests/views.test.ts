@@ -105,6 +105,23 @@ it('falls back for interpretation, as-of questions and ambiguous matches, and fa
   expect(slow).toHaveBeenCalledTimes(7);
 });
 
+it('does not infer laptop use from an inquiry, but still finds the question on request',async()=>{
+  const {actor,self,ai,memory,lookup}=fixture();
+  const save=async(predicate:string,value:string)=>{
+    ai.extractions.push(extraction(self,[{predicate,value,quote:value,value_quote:value}]));
+    return memory.remember(actor,value,context,randomUUID());
+  };
+  await save('laptop_question','Asked whether to buy a ThinkPad laptop');
+  const question='What laptop do I use?';
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({missing_information:[question]} as any);
+  expect((await lookup(question)).missing_information).toEqual([question]);
+  expect((await lookup('laptop question')).claims).toMatchObject([{predicate:'laptop_question'}]);
+  expect((await lookup(question,2,{mode:'fast'})).claims).toMatchObject([{predicate:'laptop_question'}]);
+  await save('laptop_model','ExampleBook');
+  expect((await lookup(question)).claims).toMatchObject([{predicate:'laptop_model'}]);
+  expect(slow).toHaveBeenCalledTimes(1);
+});
+
 it('replaces oversized views with an explicit fallback marker',async()=>{
   const tx={revision:2,find:async()=>Array.from({length:2001},()=>({})),put:vi.fn(),get:async()=>({version:2,revision:2,overflow:true})} as unknown as Tx;
   expect(await rebuildViews(tx)).toBeUndefined();

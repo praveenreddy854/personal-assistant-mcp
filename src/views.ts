@@ -116,9 +116,9 @@ export function rank(entries:Entry[],question:string,strict:boolean) {
         score+=weight+(keys.includes(word)?0.25:0);
       }
     }
-    // A past question about an item is weak evidence of ownership.
+    // A past inquiry alone cannot establish ownership, even as the top hit.
     const inquiry=keys.find(k=>['question','discussion','inquiry','exploration','comparison','activity'].includes(k));
-    if(strict&&inquiry&&!words.includes(inquiry))score*=0.45;
+    if(strict&&inquiry&&!words.includes(inquiry))score=0;
     return {entry:e,score,matched};
   }).filter(m=>m.score>0).sort((a,b)=>b.score-a.score);
   if(!hits.length)return [];
