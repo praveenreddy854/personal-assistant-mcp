@@ -16,34 +16,48 @@
         bindingId=context.bindingId;
         seen.clear();forgotten.clear();
       }
-      const elements=all(document,'input,textarea,select'),events=[],radioSeen=new Set();
+      const elements=all(document,'input,textarea,select'),events=[],radioSeen=new Set(),occurrences=new Map();
       for(const [index,element] of elements.entries()){
         const type=(element.type??element.tagName).toLowerCase();
-        if(['password','hidden','file','submit','button','reset','image'].includes(type)||['one-time-code','current-password','new-password'].includes(element.autocomplete)||element.disabled)continue;
+        if(['password','hidden','file','submit','button','reset','image'].includes(type)||/(?:^|\s)(?:one-time-code|current-password|new-password|cc-\S+)(?:\s|$)/i.test(element.autocomplete)||element.disabled)continue;
         const form=element.form,formIndex=form?[...document.forms].indexOf(form):-1;
         let shadowPath='',node=element;
         while(node.getRootNode().host){node=node.getRootNode().host;shadowPath=`${node.tagName}#${node.id}|`+shadowPath;}
         const identity=`${location.pathname}|${context.frameId}|${shadowPath}|${form?.id||form?.getAttribute('name')||formIndex}|${(type==='radio'?element.name:null)||element.id||element.name||label(element)||index}|${type}`;
-        let fieldLabel=label(element),value;
+        let fieldLabel=label(element),value,display;
+        const legend=element.closest('fieldset')?.querySelector('legend')?.textContent?.trim();
+        if(/\b(?:password|passcode|one[ -]time code|verification code|cvv|cvc|credit card number|social security number|ssn)\b/i.test(fieldLabel))continue;
         if(type==='radio'){
           if(radioSeen.has(identity))continue;radioSeen.add(identity);
-          const group=elements.filter(e=>e.type==='radio'&&e.name===element.name&&e.form===form);
-          value=group.find(e=>e.checked)?.value??null;
-          fieldLabel=element.closest('fieldset')?.querySelector('legend')?.textContent?.trim()||element.name||fieldLabel;
+          const group=elements.filter(e=>e.type==='radio'&&e.name===element.name&&e.form===form&&e.getRootNode()===element.getRootNode());
+          const selected=group.find(e=>e.checked);
+          value=selected?.value??null;
+          fieldLabel=legend||element.name||fieldLabel;
+          if(selected)display=label(selected);
         }else if(type==='checkbox')value=element.checked;
         else if(element.tagName==='SELECT'&&element.multiple)value=[...element.selectedOptions].map(option=>option.value);
         else value=element.value;
-        const key=await opaque(identity+(type==='checkbox'?`|${element.value}|${fieldLabel}`:''));
+        if(element.tagName==='SELECT'&&element.value!==''){
+          display=[...element.selectedOptions].map(option=>option.label.trim()).join(', ');
+        }
+        if(!display||display===String(value)||display===fieldLabel)display=undefined;
+        else display=display.slice(0,1000);
+        const base=identity+(type==='checkbox'?`|${element.value}|${fieldLabel}`:'');
+        // Repeated medication rows often reuse the same control name.
+        const occurrence=occurrences.get(base)??0;
+        occurrences.set(base,occurrence+1);
+        const key=await opaque(occurrence?`${base}|instance:${occurrence}`:base);
         if(forgotten.has(key))continue;
-        const serialized=JSON.stringify({value,label:fieldLabel});
+        if(legend&&legend!==fieldLabel&&type!=='radio')fieldLabel=`${legend} – ${fieldLabel}`.slice(0,500);
+        const serialized=JSON.stringify({value,label:fieldLabel,display});
         if(seen.get(key)===serialized)continue;
-        events.push({event_id:crypto.randomUUID(),device_id:deviceId,sequence:++sequence,field_key:key,label:fieldLabel.slice(0,500),value,
+        events.push({event_id:crypto.randomUUID(),device_id:deviceId,sequence:++sequence,field_key:key,label:fieldLabel.slice(0,500),value,display,
           input_type:type,observed_at:new Date().toISOString(),page_path:location.pathname.slice(0,1000),origin});
       }
       for(let offset=0;offset<events.length;offset+=100){
         const batch=events.slice(offset,offset+100),result=await chrome.runtime.sendMessage({type:'capture:events',bindingId:context.bindingId,events:batch});
         if(result?.error)throw new Error(result.error);
-        if(result?.queued)for(const event of batch)seen.set(event.field_key,JSON.stringify({value:event.value,label:event.label}));
+        if(result?.queued)for(const event of batch)seen.set(event.field_key,JSON.stringify({value:event.value,label:event.label,display:event.display}));
       }
       return {fields:elements.length,changes:events.length};
     })();

@@ -15,7 +15,7 @@ import type { MemoryService } from '../src/memory.js';
 it('generates a portable Agent Plugins stdio server and authenticates with the runtime token',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'memory-plugins-')),root=join(dir,'artifacts/client-plugins/plugins/copilot');
   const token=randomUUID(),buildToken=randomUUID();
-  const config=loadConfig({PUBLIC_URL:'https://memory.example',COSMOS_ENDPOINT:'https://memory.documents.azure.com/',AUTH_MODE:'token'});
+  const config=loadConfig({PUBLIC_URL:'https://memory.example',COSMOS_ENDPOINT:'https://memory.documents.azure.com/',AUTH_MODE:'token',SERVING_ENABLED:'true'});
   const memory={db:{hasGrant:async(actor:{subject:string})=>actor.subject===memberActor(token).subject}} as unknown as MemoryService;
   const server=createApp(config,memory).listen(0,'127.0.0.1');
   const client=new Client({name:'copilot-bridge-test',version:'1'});

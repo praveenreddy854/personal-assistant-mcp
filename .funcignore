@@ -10,3 +10,5 @@ docs/
 src/
 artifacts/
 node_modules/.cache/
+
+memory-local/

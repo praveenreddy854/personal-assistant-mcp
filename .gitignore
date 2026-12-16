@@ -11,3 +11,5 @@ artifacts/
 *.parameters.local.json
 docs/*.local.md
 .azure-functions/
+
+memory-local/

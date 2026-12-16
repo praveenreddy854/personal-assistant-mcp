@@ -1,3 +1,4 @@
+import {describe,rank,readView,type Topic} from './views.js';
 import { createHash,randomUUID } from 'node:crypto';
 import { Database,date,tokens,fieldId,type Tx,type Query } from './db.js';
 import { MemoryError,requireThat } from './errors.js';
@@ -233,7 +234,15 @@ export class MemoryService {
     });
   }
   private async hydrateEvidence(tx:Tx,items:any[]){
-    const rows=[];for(const item of items){const source=await tx.get('sources',item.source_id);if(source)rows.push({...item,text:source.text,form_session_id:source.form_session_id,kind:source.kind,recorded_at:source.recorded_at,redacted:source.redacted});}return rows;
+    // Keep large deletion reviews bounded and avoid one round trip per source.
+    const ids=unique(items.map(item=>item.source_id)),sources=new Map<string,any>();
+    for(let i=0;i<ids.length;i+=100){
+      for(const row of await tx.find('sources',{where:{id:ids.slice(i,i+100)}}))sources.set(row.id,row);
+    }
+    return items.flatMap(item=>{
+      const source=sources.get(item.source_id);
+      return source?[{...item,text:source.text,form_session_id:source.form_session_id,kind:source.kind,recorded_at:source.recorded_at,redacted:source.redacted}]:[];
+    });
   }
   async removeClaims(tx:Tx,ids:string[]){
     if(!ids.length)return;
@@ -361,6 +370,107 @@ export class MemoryService {
     const invalidated=await this.invalidateCopies(tx),receipt=randomUUID();
     await tx.put('deletion_receipts',receipt,{vault_id:tx.vault,lineage_ids:[],source_ids:sources,field_refs:fields,removed_claims:dependent.length,claim_ids:dependent.map(c=>c.id),session_ids:[form.id],request_keys:invalidated,created_at:now()});
     await this.db.bump(tx);return {status:'form_forgotten',receipt_id:receipt,removed_claims:dependent.length};
+  }
+  // Fast, subject-scoped candidate lookup. No embeddings, model, graph expansion
+  // or cross-request cache. The caller can fall back to ordinary semantic recall.
+  async keywords(actor:Actor,question:string,options:{
+    domain?:string;as_of?:string;subject_id?:string;limit?:number;include_corrections?:boolean
+  }={}) {
+    const words=tokens(question);
+    requireThat(words.length>0&&words.length<=32,'invalid_input','Use one to 32 search terms.');
+    return this.db.withVault(actor,false,async tx=>{
+      const subject_id=options.subject_id??tx.self??(await tx.find('entities',{where:{is_self:true},limit:1}))[0]?.id;
+      requireThat(subject_id&&await tx.get('entities',subject_id),'not_found','Unknown memory subject.',404);
+      const where={subject_id,...(options.include_corrections?{}:{status:['active','historical']}),
+        ...(options.domain?{domain:canonical(options.domain)}:{})};
+      const matches=await tx.find('claims',{where,terms:words,asOf:options.as_of,orderBy:'recorded_at',descending:true,limit:201});
+      const limit=options.limit??10;
+      const score=(row:any)=>words.filter(word=>row.search_tokens.includes(word)).length;
+      const claims=matches.slice(0,200).sort((a,b)=>score(b)-score(a)).slice(0,limit)
+        .map(row=>{const {search_text,...claim}=claimRow(row);return claim;});
+      const ids=claims.map(c=>c.id);
+      const [items,entities]=claims.length?await Promise.all([
+        tx.find('claim_evidence',{where:{claim_id:ids}}),
+        tx.find('entities',{where:{id:unique(claims.flatMap(c=>[c.subject_id,c.object_id]).filter(Boolean))}})
+      ]):[[],[]];
+      const evidence=(await this.hydrateEvidence(tx,items)).map(({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id})=>
+        ({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id}));
+      return {mode:'keywords',subject_id,claims,evidence,truncated:matches.length>limit,
+        entities:markSelf(tx,entities).map(({id,name,kind,is_self})=>({id,name,kind,is_self})),
+        guidance:'Keyword candidates only. Check qualifiers, conflicts and dates. Use ordinary recall for interpretation or missing context.'};
+    });
+  }
+  /** Materialized navigation, followed by bounded canonical evidence reads. */
+  async lookup(actor:Actor,question:string,level:number,options:{
+    domain?:string;as_of?:string;subject_id?:string;limit?:number;include_corrections?:boolean;mode?:'auto'|'answer'|'keywords'|'fast'
+  }={}){
+    const mode=options.mode??'auto',strict=mode==='auto';
+    if(mode==='keywords')return this.keywords(actor,question,options);
+    requireThat(mode==='fast'||(!options.subject_id&&!options.limit),'invalid_input','Subject and result limits require fast or keywords mode.');
+    requireThat(mode!=='fast'||!options.include_corrections,'invalid_input','Use answer or keywords mode for revision history.');
+    if(mode==='answer'||options.include_corrections||(strict&&options.as_of))return this.recall(actor,question,level,options);
+    const domain=options.domain?canonical(options.domain):undefined;
+    const overview=level===0&&!options.as_of&&/^(overview|profile|my profile|my overview|what do you (know|remember) about me)\??$/i.test(question.trim());
+    const direct=await this.db.withVault(actor,true,async tx=>{
+      const subject=options.subject_id??tx.self??tx.vault;
+      if(options.subject_id)requireThat(await tx.get('entities',subject),'not_found','Unknown memory subject.',404);
+      const limit=options.limit??(overview?50:[6,15,20][level]!);
+      const scope={subject_id:subject,...(domain?{domain}:{})};
+      const summaries=new Map<string,string>();
+      let directory:Topic[]|undefined,ids:string[],truncated=false;
+      if(overview){
+        const topics=await readView(tx,'overview');
+        if(!topics)return;
+        const available=topics.filter(t=>t.subject_id===subject&&(!domain||t.domain===domain));
+        directory=available.slice(0,limit);
+        ids=directory.map(t=>t.sample);
+        truncated=available.length>limit;
+      }else{
+        const index=await readView(tx,'context');
+        if(!index)return;
+        const date=options.as_of;
+        const entries=index.filter(e=>e.subject_id===subject&&(!domain||e.domain===domain)&&
+          (!date||((!e.valid_from||e.valid_from<=date)&&(!e.valid_to||date<e.valid_to))));
+        const matches=rank(entries,question,strict);
+        if(!matches.length)return;
+        const selected=matches.slice(0,limit);
+        ids=selected.map(e=>e.id);
+        if(level===1)for(const item of selected)if(item.summary)summaries.set(item.id,item.summary);
+        truncated=matches.length>limit;
+      }
+      if(!ids.length)return;
+      const [rows,items]=await Promise.all([
+        tx.find('claims',{where:{...scope,id:ids,status:['active','historical']},asOf:options.as_of}),
+        tx.find('claim_evidence',{where:{claim_id:ids}})
+      ]);
+      if(rows.length!==ids.length)return;
+      const ordered=new Map(rows.map(r=>[r.id,r]));
+      const claims=ids.map(id=>{const {search_text,...claim}=claimRow(ordered.get(id));return claim;});
+      const [sources,people]=await Promise.all([
+        this.hydrateEvidence(tx,items),
+        tx.find('entities',{where:{id:unique(claims.flatMap(c=>[c.subject_id,c.object_id]).filter(Boolean))}})
+      ]);
+      const entities=markSelf(tx,people).map(({id,name,kind,is_self})=>({id,name,kind,is_self:Boolean(is_self)}));
+      const evidence=sources.map(({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id})=>
+        ({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id}));
+      if(!claims.every(c=>evidence.some(e=>e.claim_id===c.id&&e.relation==='supports'&&e.quote)))return;
+      const conflicts:string[]=[];
+      const lines=claims.map(c=>summaries.get(c.id)??describe(c,entities.find(e=>e.id===c.object_id)?.name));
+      const predicates=unique(claims.map(c=>c.predicate));
+      for(const p of predicates){
+        const versions=claims.filter(c=>c.predicate===p&&c.status==='active');
+        if(new Set(versions.map(c=>json(c.value??c.object_id))).size>1)conflicts.push(`Multiple values for ${p}. Check dates and qualifiers before use.`);
+      }
+      return {mode:'fast',level,subject_id:subject,revision:tx.revision,topics:directory,
+        answer:directory?directory.map(t=>`${t.domain} (${t.count}): ${t.predicates.join(', ')}`).join('\n'):lines.join('\n'),
+        used_claim_ids:ids,claims,evidence,entities,truncated,missing_information:[],conflicts,
+        guidance:'Verify current applicability, dates and qualifiers before reusing these matching records.'};
+    });
+    if(direct)return direct;
+    if(strict)return this.recall(actor,question,level,options);
+    // Never widen a requested subject or call a model in explicit fast mode.
+    const candidates=await this.keywords(actor,question,options);
+    return {...candidates,level,missing_information:candidates.claims.length?[]:[question]};
   }
   async recall(actor:Actor,question:string,level:number,options:{domain?:string;as_of?:string;include_corrections?:boolean}={}){
     const words=tokens(question).slice(0,32);

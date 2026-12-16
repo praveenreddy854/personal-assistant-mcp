@@ -7,7 +7,7 @@ const url=new URL(process.env.PUBLIC_URL??'http://localhost:7071');
 const local=['localhost','127.0.0.1','[::1]'].includes(url.hostname);
 assert(url.protocol==='https:'||(local&&url.protocol==='http:'),'Use HTTPS outside localhost.');
 assert(url.href===url.origin+'/','PUBLIC_URL must be the server origin without /mcp.');
-const base=url.origin,mode=process.env.AUTH_MODE??(local?'development':'oidc');
+const base=url.origin,mode=process.env.AUTH_MODE??'token';
 assert(['oidc','development','token'].includes(mode),'Unknown AUTH_MODE.');
 assert(mode!=='development'||local,'Development tokens are local only.');
 const token=mode==='token'?process.env.MEMORY_TOKEN??process.env.MCP_ACCESS_TOKEN:

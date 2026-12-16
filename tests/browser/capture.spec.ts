@@ -15,7 +15,7 @@ const listen=async(app:ReturnType<typeof express>)=>{const server=app.listen(0,'
 const url=(server:Server)=>`http://127.0.0.1:${(server.address() as any).port}`;
 test.beforeAll(async()=>{
   admin=await setupDatabase();f=await fixture(admin);
-  const config=loadConfig({NODE_ENV:'test',PUBLIC_URL:'http://127.0.0.1:3000',...cosmosEnv,AUTH_MODE:'development',DEV_TOKEN:'x'.repeat(40)});
+  const config=loadConfig({NODE_ENV:'test',PUBLIC_URL:'http://127.0.0.1:3000',...cosmosEnv,SERVING_ENABLED:'true',AUTH_MODE:'development',DEV_TOKEN:'x'.repeat(40)});
   const api=express();api.use((req,res,next)=>{if(offline&&req.path==='/api/capture/events')res.status(503).json({message:'Test network interruption'});else next();});
   api.use(createApp(config,f.memory,{authenticate:async()=>f.actor}));apiServer=await listen(api);base=url(apiServer);config.PUBLIC_URL=base;
   const site=express();site.get('/intake',(_req,res)=>res.send(`<!doctype html><html><body><h1>Medical intake fixture</h1><form id="intake">

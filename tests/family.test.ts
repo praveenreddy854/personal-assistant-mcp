@@ -48,7 +48,7 @@ it('removing a member revokes their form pairing codes',async()=>{
 });
 
 it('rejects unknown tokens at authentication with 401',async()=>{
-  const config=loadConfig({NODE_ENV:'test',PUBLIC_URL:'http://127.0.0.1:3000',...cosmosEnv,AUTH_MODE:'token'});
+  const config=loadConfig({NODE_ENV:'test',PUBLIC_URL:'http://127.0.0.1:3000',...cosmosEnv,SERVING_ENABLED:'true',AUTH_MODE:'token'});
   const authenticate=authenticator(config,undefined,actor=>db.hasGrant(actor));
   const request=(token:string)=>({header:(n:string)=>n==='Authorization'?`Bearer ${token}`:undefined}) as any;
   await expect(authenticate(request('not-a-real-token'))).rejects.toMatchObject({status:401});
