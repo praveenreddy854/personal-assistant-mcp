@@ -42,6 +42,20 @@ One statement can support multiple claims. A repeated statement can add evidence
 
 Angle brackets mark variable parts of IDs. The two view names and `vault` are fixed within each partition.
 
+### What counts as L2?
+
+L2 is the detail returned for a memory. Several types of documents contribute to one answer. A document can also support more than one level.
+
+| Role | IDs or prefixes | How to interpret them |
+| --- | --- | --- |
+| L0 and L1 | `views_overview`, `views_context` | Derived indexes that help locate relevant memories. |
+| L2 facts | `claims_` | Each claim describes a specific fact, relationship, or event. Count these to measure facts, filtering by status. |
+| L2 supporting records | `claim_evidence_`, `sources_`, `entities_` | Explain who the claim describes and where it came from. Recall can also return them at L0 and L1. |
+| Form history | `form_sessions_`, `form_fields_`, `form_revisions_` | A separate record of answers and edits. Use `get_form` for exact prior answers. Only supported facts extracted at finalization and approved when required become claims. |
+| Operations and recovery | `proposals_`, `operations_`, `deletion_receipts_`, `field_tombstones_`, `journal_`, `vault` | Track approvals, retries, deletion and consistency. These records have no memory level. |
+
+For example, changing a form answer twice can leave one current field and several revisions. A resulting claim and its evidence count as one fact, regardless of how many edits led to it.
+
 ### Knowledge and indexes
 
 | Cosmos ID | `c.kind` | What it stores |
