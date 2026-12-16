@@ -16,6 +16,7 @@ test('collects repeated medication rows, selection labels, explicit negatives an
   await page.evaluate(()=>{
     const w=window as any;
     w.events=[];
+    w.chrome??={};
     w.chrome.runtime={sendMessage:async(message:any)=>{
       if(message.type==='capture:get-context')return {bindingId:'test',frameId:0};
       w.events.push(...message.events);return {queued:true};
