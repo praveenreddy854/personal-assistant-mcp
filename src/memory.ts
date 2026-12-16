@@ -289,7 +289,11 @@ export class MemoryService {
     for(const form of forms){
       for(const field of await tx.find('form_fields',{where:{session_id:form.id}})){
         if(linked.has(fieldId(form.id,field.field_key))||
-          targets.some(t=>t.subject_id===form.subject_id&&t.predicate===canonical(field.label))){
+          targets.some(t=>t.subject_id===form.subject_id&&(
+            t.predicate===canonical(field.label)||
+            // Older forms stored only the combined "group – field" label.
+            t.predicate===canonical(field.leaf_label??field.label.split(' – ').at(-1))
+          ))){
           fields.push({session_id:form.id,title:form.title,field_key:field.field_key,label:field.label,revision:field.revision});
         }
       }
@@ -314,6 +318,22 @@ export class MemoryService {
       const rows=evidence.filter(e=>e.source_id===sourceId),labelRows=labelEvidence.filter(e=>e.source_id===sourceId);
       const original=(rows[0]??labelRows[0]).text as string;
       const spans=rows.map(e=>({start:e.value_start as number,end:e.value_start+(e.value_quote as string).length}));
+      // A form field is serialized on one line after its opaque key. Locate
+      // that span in the current text so earlier redactions cannot shift it.
+      // A quoted display label and the underlying code must disappear together.
+      for(const row of rows){
+        if(!row.form_session_id)continue;
+        for(const key of row.field_keys??[]){
+          const marker=' ['+key+']: ';
+          const index=original.indexOf(marker);
+          requireThat(index>=0,'store_integrity','Cannot locate the linked form answer for deletion.',503);
+          const start=index+marker.length;
+          const newline=original.indexOf('\n',start);
+          const end=newline<0?original.length:newline;
+          requireThat(original.indexOf(marker,start)<0,'store_integrity','Ambiguous form answer marker.',503);
+          spans.push({start,end});
+        }
+      }
       for(const literal of unique(evidence.map(e=>e.value_quote as string).filter(Boolean)))for(const row of rows){
         let offset=row.quote.indexOf(literal);while(offset>=0){spans.push({start:row.quote_start+offset,end:row.quote_start+offset+literal.length});offset=row.quote.indexOf(literal,offset+literal.length);}
       }
@@ -395,6 +415,8 @@ export class MemoryService {
       ]):[[],[]];
       const evidence=(await this.hydrateEvidence(tx,items)).map(({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id})=>
         ({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id}));
+      const supported=new Set(evidence.filter(e=>e.relation==='supports'&&e.quote?.trim()).map(e=>e.claim_id));
+      requireThat(ids.every(id=>supported.has(id)),'store_integrity','A matching claim lacks supporting source evidence.',503);
       return {mode:'keywords',subject_id,claims,evidence,truncated:matches.length>limit,
         entities:markSelf(tx,entities).map(({id,name,kind,is_self})=>({id,name,kind,is_self})),
         guidance:'Keyword candidates only. Check qualifiers, conflicts and dates. Use ordinary recall for interpretation or missing context.'};
@@ -453,7 +475,7 @@ export class MemoryService {
       const entities=markSelf(tx,people).map(({id,name,kind,is_self})=>({id,name,kind,is_self:Boolean(is_self)}));
       const evidence=sources.map(({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id})=>
         ({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id}));
-      if(!claims.every(c=>evidence.some(e=>e.claim_id===c.id&&e.relation==='supports'&&e.quote)))return;
+      if(!claims.every(c=>evidence.some(e=>e.claim_id===c.id&&e.relation==='supports'&&e.quote?.trim())))return;
       const conflicts:string[]=[];
       const lines=claims.map(c=>summaries.get(c.id)??describe(c,entities.find(e=>e.id===c.object_id)?.name));
       const predicates=unique(claims.map(c=>c.predicate));

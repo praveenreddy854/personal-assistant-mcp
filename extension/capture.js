@@ -1,6 +1,20 @@
 (()=>{
   if(globalThis.__personalMemorySnapshot)return;
   const deviceId=crypto.randomUUID(),seen=new Map(),forgotten=new Set();let bindingId,sequence=0,scanning=null,rerun=false;
+  // A row keeps its key when another row is inserted, removed or moved.
+  // Never recycle a sibling's key. It may already be tombstoned.
+  const controlKeys=new WeakMap(),nextInstance=new Map();
+  async function controlKey(element,base,type){
+    const digest=await opaque(base);
+    if(type==='radio')return digest; // One logical answer for the entire group.
+    const previous=controlKeys.get(element);
+    if(previous?.digest===digest)return previous.key;
+    const instance=nextInstance.get(digest)??0;
+    nextInstance.set(digest,instance+1);
+    const key=instance?await opaque(base+'|instance:'+instance):digest;
+    controlKeys.set(element,{digest,key});
+    return key;
+  }
   const all=(root,selector)=>{
     const found=[...root.querySelectorAll(selector)];
     for(const element of root.querySelectorAll('*'))if(element.shadowRoot)found.push(...all(element.shadowRoot,selector));
@@ -16,7 +30,7 @@
         bindingId=context.bindingId;
         seen.clear();forgotten.clear();
       }
-      const elements=all(document,'input,textarea,select'),events=[],radioSeen=new Set(),occurrences=new Map();
+      const elements=all(document,'input,textarea,select'),events=[],radioSeen=new Set();
       for(const [index,element] of elements.entries()){
         const type=(element.type??element.tagName).toLowerCase();
         if(['password','hidden','file','submit','button','reset','image'].includes(type)||/(?:^|\s)(?:one-time-code|current-password|new-password|cc-\S+)(?:\s|$)/i.test(element.autocomplete)||element.disabled)continue;
@@ -43,21 +57,19 @@
         if(!display||display===String(value)||display===fieldLabel)display=undefined;
         else display=display.slice(0,1000);
         const base=identity+(type==='checkbox'?`|${element.value}|${fieldLabel}`:'');
-        // Repeated medication rows often reuse the same control name.
-        const occurrence=occurrences.get(base)??0;
-        occurrences.set(base,occurrence+1);
-        const key=await opaque(occurrence?`${base}|instance:${occurrence}`:base);
+        const key=await controlKey(element,base,type);
         if(forgotten.has(key))continue;
+        const leaf_label=fieldLabel;
         if(legend&&legend!==fieldLabel&&type!=='radio')fieldLabel=`${legend} – ${fieldLabel}`.slice(0,500);
-        const serialized=JSON.stringify({value,label:fieldLabel,display});
+        const serialized=JSON.stringify({value,label:fieldLabel,leaf_label,display});
         if(seen.get(key)===serialized)continue;
-        events.push({event_id:crypto.randomUUID(),device_id:deviceId,sequence:++sequence,field_key:key,label:fieldLabel.slice(0,500),value,display,
+        events.push({event_id:crypto.randomUUID(),device_id:deviceId,sequence:++sequence,field_key:key,label:fieldLabel.slice(0,500),leaf_label,value,display,
           input_type:type,observed_at:new Date().toISOString(),page_path:location.pathname.slice(0,1000),origin});
       }
       for(let offset=0;offset<events.length;offset+=100){
         const batch=events.slice(offset,offset+100),result=await chrome.runtime.sendMessage({type:'capture:events',bindingId:context.bindingId,events:batch});
         if(result?.error)throw new Error(result.error);
-        if(result?.queued)for(const event of batch)seen.set(event.field_key,JSON.stringify({value:event.value,label:event.label,display:event.display}));
+        if(result?.queued)for(const event of batch)seen.set(event.field_key,JSON.stringify({value:event.value,label:event.label,leaf_label:event.leaf_label,display:event.display}));
       }
       return {fields:elements.length,changes:events.length};
     })();

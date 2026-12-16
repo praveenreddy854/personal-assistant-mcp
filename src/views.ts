@@ -98,7 +98,7 @@ export function rank(entries:Entry[],question:string,strict:boolean) {
   const words=terms(question.replace(/\bwhere (?:do i|did i) live\b/i,'residence'));
   if(!words.length||words.length>32)return [];
   if(strict){
-    if(words.length>8||complex.test(question)||/[’']s\b/i.test(question))return [];
+    if(words.length>8||complex.test(question)||/[’']s\b|\bfor\s+(?!me\b)/i.test(question))return [];
     const key=words.join(' ');
     const exact=entries.filter(e=>terms(e.predicate).join(' ')===key);
     if(exact.length)return exact;
@@ -129,7 +129,8 @@ export function rank(entries:Entry[],question:string,strict:boolean) {
     h.matched.length>=Math.ceil(words.length*0.65)&&h.score>=best.score*0.55);
   if(strict){
     const matched=new Set(candidates.flatMap(h=>h.matched));
-    if(matched.size/words.length<0.75)return [];
+    // An unmatched word can identify another subject, even in a long query.
+    if(matched.size!==words.length)return [];
   }
   return candidates.map(h=>h.entry);
 }

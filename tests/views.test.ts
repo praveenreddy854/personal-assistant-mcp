@@ -103,6 +103,20 @@ it('falls back for interpretation, as-of questions and ambiguous matches, and fa
   for(const [key,value] of docs)if(value.kind==='sources')docs.delete(key);
   expect((await lookup()).answer).toBe('semantic');
   expect(slow).toHaveBeenCalledTimes(7);
+  for(const mode of ['fast','keywords']){
+    await expect(lookup('color',2,{mode})).rejects.toMatchObject({code:'store_integrity'});
+  }
+});
+
+it('defers questions about a different or unrecognized subject to semantic recall',async()=>{
+  const {actor,self,ai,memory,lookup}=fixture();
+  ai.extractions.push(extraction(self,[{predicate:'preferred_assistant_name',value:'Dot',quote:'Dot',value_quote:'Dot'}]));
+  await memory.remember(actor,'Dot',context,randomUUID());
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({answer:'semantic'} as any);
+  expect((await lookup('What is my preferred assistant name?')).mode).toBe('fast');
+  expect((await lookup('What is the preferred assistant name for Sam?')).answer).toBe('semantic');
+  expect((await lookup('Sam preferred assistant name')).answer).toBe('semantic');
+  expect(slow).toHaveBeenCalledTimes(2);
 });
 
 it('does not infer laptop use from an inquiry, but still finds the question on request',async()=>{
