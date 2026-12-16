@@ -83,6 +83,29 @@ it('reads the last reviewed field after a correction and fresh checkpoint even w
   }finally{await close();}
 });
 
+it('retains the removal event but omits detached rows from finalization, current fields and history',async()=>{
+  const {actor,tx,call,close,forms,ai}=await fixture();
+  try{
+    const {session_id}=await call('start_form',{title:'Rows',page_origin:'https://forms.example'});
+    const device_id=randomUUID(),first=randomUUID(),second=randomUUID();
+    const events=[{field_key:first,value:'Removed answer'},{field_key:second,value:'Keep answer'},
+      {field_key:first,value:null,removed:true}].map((entry,sequence)=>({...entry,sequence,device_id,
+      event_id:randomUUID(),label:'Item',input_type:'text',observed_at:context.occurred_at,origin:'agent'}));
+    await call('record_form_fields',{session_id,events});
+    expect((await call('get_form',{session_id})).fields).toMatchObject([{field_key:second,value:'Keep answer'}]);
+    expect(await tx.find('form_revisions',{where:{field_key:first}})).toHaveLength(2);
+    const key=randomUUID();
+    await forms.finalize(actor,session_id,context,key);
+    await tx.set('form_sessions',session_id,{checkpoint_at:new Date().toISOString(),checkpoint_revision:3});
+    ai.extractions.push({clarification:null,entities:[],claims:[]});
+    await forms.finalize(actor,session_id,context,key);
+    const [source]=await tx.find('sources');
+    expect(source.text).toContain('Keep answer');
+    expect(source.text).not.toContain(first);
+    expect((await call('get_form',{history:{}})).fields).toMatchObject([{field_key:second,value:'Keep answer'}]);
+  }finally{await close();}
+});
+
 it('returns ranked keyword evidence scoped to the member, domain, dates and status without sending anything to an AI',async()=>{
   const {tx,self,other,call,close}=await fixture();
   try{

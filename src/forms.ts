@@ -52,19 +52,20 @@ export class FormService {
   private async writeEvents(tx:Tx,session:any,events:Field[]) {
     let revision=session.revision as number,accepted=0;
     for(const event of events){
+      requireThat(!event.removed||(event.value===null&&event.display===undefined),'invalid_input','A removed control must have no answer.');
       const id=fieldId(session.id,event.field_key);
       requireThat(!await tx.get('field_tombstones',id),'forgotten_field','This field was forgotten. Old capture events cannot restore it; begin a new session for an explicit reintroduction.',409);
       const replay=await tx.get('form_revisions',event.event_id);
       if(replay){
-        requireThat(replay.session_id===session.id&&replay.field_key===event.field_key&&replay.device_id===event.device_id&&replay.sequence===event.sequence&&JSON.stringify(replay.value)===JSON.stringify(event.value)&&replay.display===event.display,'event_conflict','A capture event ID was reused for different data.',409);continue;
+        requireThat(replay.session_id===session.id&&replay.field_key===event.field_key&&replay.device_id===event.device_id&&replay.sequence===event.sequence&&JSON.stringify(replay.value)===JSON.stringify(event.value)&&replay.display===event.display&&Boolean(replay.removed)===Boolean(event.removed),'event_conflict','A capture event ID was reused for different data.',409);continue;
       }
       const old=await tx.get('form_fields',id);
       requireThat(!old||event.sequence>Number(old.clocks[event.device_id]??-1),'out_of_order','An older capture event cannot replace newer field data.',409);
       // Every accepted event creates a deletable revision, even for an unchanged value.
       // Exact retries returned above do not invalidate a reviewed scope.
       revision++;
-      await tx.put('form_fields',id,{session_id:session.id,field_key:event.field_key,label:event.label,leaf_label:event.leaf_label,value:event.value,display:event.display,input_type:event.input_type,page_path:event.page_path,origin:event.origin,clocks:{...old?.clocks,[event.device_id]:event.sequence},revision,observed_at:event.observed_at});
-      await tx.put('form_revisions',event.event_id,{session_id:session.id,field_key:event.field_key,event_id:event.event_id,device_id:event.device_id,sequence:event.sequence,value:event.value,display:event.display,origin:event.origin,observed_at:event.observed_at});accepted++;
+      await tx.put('form_fields',id,{session_id:session.id,field_key:event.field_key,label:event.label,leaf_label:event.leaf_label,removed:Boolean(event.removed),value:event.value,display:event.display,input_type:event.input_type,page_path:event.page_path,origin:event.origin,clocks:{...old?.clocks,[event.device_id]:event.sequence},revision,observed_at:event.observed_at});
+      await tx.put('form_revisions',event.event_id,{session_id:session.id,field_key:event.field_key,event_id:event.event_id,device_id:event.device_id,sequence:event.sequence,removed:Boolean(event.removed),value:event.value,display:event.display,origin:event.origin,observed_at:event.observed_at});accepted++;
     }
     await tx.set('form_sessions',session.id,{revision,...(revision!==session.revision?{checkpoint_revision:null}:{})});
     return {status:'captured',accepted,revision};
@@ -103,7 +104,7 @@ export class FormService {
       });
       const recent=sessions.slice(0,25);
       const rows=recent.length?await tx.find('form_fields',{
-        where:{session_id:recent.map(s=>s.id)},labels:options.labels,
+        where:{session_id:recent.map(s=>s.id)},labels:options.labels,excludeRemoved:true,
         orderBy:'observed_at',descending:true,limit:limit+1
       }):[];
       const fields=rows.slice(0,limit).map(({session_id,field_key,label,value,display,input_type,observed_at,origin,revision})=>
@@ -119,7 +120,7 @@ export class FormService {
     return this.memory.db.withVault(actor,false,async tx=>{
       const row=await tx.get('form_sessions',id);requireThat(row,'not_found','The form session does not exist in this vault.',404);
       const {subject_id,title,page_origin,status,revision,submission_status}=row;
-      const fields=(await tx.find('form_fields',{where:{session_id:id},orderBy:'field_key'})).map(({field_key,label,value,display,input_type,revision,observed_at,origin})=>({field_key,label,value,display,input_type,revision,observed_at,origin}));
+      const fields=(await tx.find('form_fields',{where:{session_id:id},excludeRemoved:true,orderBy:'field_key'})).map(({field_key,label,value,display,input_type,revision,observed_at,origin})=>({field_key,label,value,display,input_type,revision,observed_at,origin}));
       return {session:{id,subject_id,title,page_origin,status,revision,submission_status},fields};
     });
   }
@@ -134,7 +135,7 @@ export class FormService {
         await tx.set('form_sessions',id,{snapshot_challenge:challenge});
         return {waiting:true,paired:!!session.capture_hash};
       }
-      const rows=await tx.find('form_fields',{where:{session_id:id},orderBy:'field_key'});
+      const rows=await tx.find('form_fields',{where:{session_id:id},excludeRemoved:true,orderBy:'field_key'});
       const subject=await tx.get('entities',session.subject_id);
       requireThat(rows.length,'empty_form','No field entries have been captured yet.');
       let text=`Form: ${session.title}\nWebsite: ${session.page_origin}\nSubject: ${subject?.name??'Unknown'} (${session.subject_id})\n`;

@@ -87,7 +87,9 @@ For example, changing a form answer twice can leave one current field and severa
 
 The field and its tombstone use the same suffix, a SHA-256 hash of the JSON array `[session_id, field_key]`. Match revisions by both `data.session_id` and `data.field_key`.
 
-Drafts retain edits. Once the user confirms the answers are final, the service checks the latest snapshot and processes supported facts. Finalization is independent of website submission. Some answers remain specific to the form and never become claims.
+Drafts retain edits. When a repeated control disappears from the same live form, capture records a removal event. The field keeps its key and revision history with `data.removed = true`. Current answers, form history and finalization skip that field. Removing a row on the page is different from asking MCP to forget its history.
+
+Once the user confirms the answers are final, the service checks the latest snapshot and processes supported facts. Finalization is independent of website submission. Some answers remain specific to the form and never become claims.
 
 For exact prior answers, call `get_form` with `{"history":{"labels":["preferred language"],"limit":10}}`. This searches up to the last 25 finalized sessions for one subject, defaulting to the signed-in member. Check `truncated` and use `{"session_id":"<session-uuid>"}` to inspect one session. A blank is unanswered. Preserve explicit `false` and `0` values.
 
@@ -166,7 +168,7 @@ WHERE c.vault_id = "<vault-id>" AND c.id = "sources_<source-id>"
 Use the `form_session_id` from a form source or the session UUID from MCP. The current field and its edits share a field key. Repeated captures can produce several revision rows for one field.
 
 ```sql
-SELECT c.kind, c.data.field_key, c.data.origin, c.data.observed_at
+SELECT c.kind, c.data.field_key, c.data.origin, c.data.observed_at, c.data.removed
 FROM c
 WHERE c.vault_id = "<vault-id>" AND c.data.session_id = "<session-id>"
   AND c.kind IN ("form_fields", "form_revisions")

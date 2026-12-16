@@ -116,7 +116,9 @@ it('defers questions about a different or unrecognized subject to semantic recal
   expect((await lookup('What is my preferred assistant name?')).mode).toBe('fast');
   expect((await lookup('What is the preferred assistant name for Sam?')).answer).toBe('semantic');
   expect((await lookup('Sam preferred assistant name')).answer).toBe('semantic');
-  expect(slow).toHaveBeenCalledTimes(2);
+  expect((await lookup('What is my name?')).answer).toBe('semantic');
+  expect((await lookup('What is my name?',2,{mode:'fast'})).claims).toMatchObject([{predicate:'preferred_assistant_name'}]);
+  expect(slow).toHaveBeenCalledTimes(3);
 });
 
 it('does not infer laptop use from an inquiry, but still finds the question on request',async()=>{

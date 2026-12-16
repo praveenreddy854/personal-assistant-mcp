@@ -9,7 +9,7 @@ import { MemoryError,requireThat } from './errors.js';
 export type Kind='views'|'entities'|'claims'|'sources'|'claim_evidence'|'form_sessions'|'form_fields'|'form_revisions'|'proposals'|'operations'|'deletion_receipts'|'field_tombstones';
 type Row=Record<string,any>;
 type Filters=Record<string,unknown|unknown[]>;
-export type Query={where?:Filters;or?:Filters[];terms?:string[];labels?:string[];asOf?:string;relationshipsOnly?:boolean;orderBy?:string;descending?:boolean;limit?:number};
+export type Query={where?:Filters;or?:Filters[];terms?:string[];labels?:string[];excludeRemoved?:boolean;asOf?:string;relationshipsOnly?:boolean;orderBy?:string;descending?:boolean;limit?:number};
 type Head={id:'vault';vault_id:string;owner_key:string;revision:number;active:boolean;maintenance?:{job_id:string;next:number};_etag?:string};
 export type DatabaseOptions={endpoint:string;database?:string;container?:string;directoryContainer?:string;key?:string;batchSize?:number};
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
@@ -29,6 +29,7 @@ const equal=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const match=(data:Row,filters:Filters={})=>Object.entries(filters).every(([key,value])=>Array.isArray(value)?value.some(v=>equal(data[key],v)):equal(data[key],value));
 function matches(data:Row,query:Query){return match(data,query.where)&&(!query.or?.length||query.or.some(f=>match(data,f)))&&
   (!query.terms?.length||query.terms.some(term=>data.search_tokens?.includes(term)))&&
+  (!query.excludeRemoved||data.removed!==true)&&
   (!query.labels?.length||query.labels.some(label=>data.label?.toLowerCase().includes(label.toLowerCase())))&&
   (!query.asOf||((!data.valid_from||data.valid_from<=query.asOf)&&(!data.valid_to||data.valid_to>query.asOf)))&&(!query.relationshipsOnly||data.object_id!=null);}
 function predicate(kind:Kind,vault:string,query:Query){
@@ -39,6 +40,7 @@ function predicate(kind:Kind,vault:string,query:Query){
   const parts=['c.kind=@kind','c.vault_id=@vault',filters(query.where??{})];
   if(query.or?.length)parts.push(`(${query.or.map(f=>`(${filters(f)})`).join(' OR ')})`);
   if(query.terms?.length)parts.push(`(${query.terms.map(term=>`ARRAY_CONTAINS(c.data.search_tokens,${param(term)})`).join(' OR ')})`);
+  if(query.excludeRemoved)parts.push('(NOT IS_DEFINED(c.data.removed) OR c.data.removed=false)');
   if(query.labels?.length)parts.push(`(${query.labels.map(label=>`CONTAINS(c.data.label,${param(label)},true)`).join(' OR ')})`);
   if(query.asOf){const date=param(query.asOf);parts.push(`(IS_NULL(c.data.valid_from) OR c.data.valid_from<=${date}) AND (IS_NULL(c.data.valid_to) OR c.data.valid_to>${date})`);}
   if(query.relationshipsOnly)parts.push('NOT IS_NULL(c.data.object_id)');

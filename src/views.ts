@@ -105,6 +105,12 @@ export function rank(entries:Entry[],question:string,strict:boolean) {
   }
   const hits=entries.map(e=>{
     const keys=split(e.predicate).map(normalize);
+    // Matching a value or a suffix (e.g. "name" in "assistant_name")
+    // cannot establish that the predicate answers a personal question.
+    const asksForModel=words.length===1&&keys.length===2&&keys[0]===words[0]&&
+      keys[1]==='model'&&/\bdo i use\b/i.test(question);
+    const predicateCovered=keys.every(key=>words.some(word=>
+      key===word||(Object.hasOwn(synonyms,word)&&synonyms[word]!.includes(key))));
     let score=0;
     const matched:string[]=[];
     for(const word of words){
@@ -116,9 +122,7 @@ export function rank(entries:Entry[],question:string,strict:boolean) {
         score+=weight+(keys.includes(word)?0.25:0);
       }
     }
-    // A past inquiry alone cannot establish ownership, even as the top hit.
-    const inquiry=keys.find(k=>['question','discussion','inquiry','exploration','comparison','activity'].includes(k));
-    if(strict&&inquiry&&!words.includes(inquiry))score=0;
+    if(strict&&!predicateCovered&&!asksForModel)score=0;
     return {entry:e,score,matched};
   }).filter(m=>m.score>0).sort((a,b)=>b.score-a.score);
   if(!hits.length)return [];

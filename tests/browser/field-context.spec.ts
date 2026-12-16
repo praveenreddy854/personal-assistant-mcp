@@ -57,5 +57,10 @@ test('collects repeated medication rows, selection labels, explicit negatives an
     second!.value='F';
     first!.value='forgotten';
   });
-  expect(await snapshot()).toMatchObject([{field_key:fields[1].field_key,value:'F'}]);
+  const removed=await snapshot();
+  expect(removed).toMatchObject([
+    {field_key:fields[1].field_key,value:'F'},
+    {field_key:inserted[0].field_key,value:null,removed:true}
+  ]);
+  expect(await snapshot()).toEqual(removed);
 });
