@@ -48,3 +48,10 @@ it('answers at the requested calendar date and defaults to the current timestamp
   expect(Date.parse(dates[1]!)).toBeGreaterThanOrEqual(before);
   expect(Date.parse(dates[1]!)).toBeLessThanOrEqual(Date.now());
 });
+it('reports a content-filter rejection as non-retryable without exposing provider text',async()=>{
+  const filtered=JSON.stringify({error:{code:'content_filter',message:'The response was filtered due to the prompt triggering the content management policy.'}});
+  const ai=new AzureAI(config(),(async()=>new Response(filtered,{status:400})) as any);
+  const error=await ai.extract('A statement',context,{revision:0,entities:[],claims:[],truncated:false}).catch(e=>e);
+  expect(error).toMatchObject({code:'ai_content_filtered',status:422});
+  expect(error.message).not.toContain('content management policy');
+});

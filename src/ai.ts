@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Config } from './config.js';
 import { AnswerSchema, ExtractionSchema, type Context, type MemoryAI, type Snapshot } from './models.js';
 import { MemoryError, requireThat } from './errors.js';
+import { elapsed, telemetry } from './telemetry.js';
 
 // A fixed wire envelope carries JSON values as strings; the domain remains extensible
 // without relying on unsupported recursive/arbitrary-property structured-output schemas.
@@ -39,29 +40,49 @@ export class AzureAI implements MemoryAI {
       'ai_configuration', 'The model endpoint must be an Azure-hosted HTTPS endpoint.');
     this.endpoint = endpoint.replace(/\/$/,'') + '/openai/v1';
   }
-  private async request(path: string, body: unknown): Promise<any> {
+  private async request(kind: string, path: string, body: {model?:string;[key:string]:unknown}, input: unknown): Promise<any> {
     const key = this.config.AZURE_OPENAI_API_KEY;
     const headers: Record<string,string> = { 'Content-Type':'application/json' };
     if (key) headers['api-key'] = key;
     else headers.Authorization = `Bearer ${(await this.credential.getToken('https://cognitiveservices.azure.com/.default')).token}`;
+    const start = performance.now();
+    let status: number|undefined, result: any, failure: string|undefined;
     try {
       const response = await this.fetcher(`${this.endpoint}/${path}`, { method:'POST', headers, body:JSON.stringify(body), signal:AbortSignal.timeout(45000) });
-      if (!response.ok) throw new MemoryError('ai_unavailable', `Azure model request failed (${response.status}); no memory was committed.`, 503);
-      return await response.json();
+      status = response.status;
+      if (!response.ok) {
+        // Azure's error (e.g. content filter, quota, invalid request) explains the failure; it is not memory content.
+        failure = (await response.text().catch(() => '')).slice(0, 2000);
+        // Retrying cannot help: the filter judged the prompt, which includes remembered text.
+        if (/"code"\s*:\s*"content_filter"/.test(failure)) throw new MemoryError('ai_content_filtered',
+          'Azure content filtering rejected this request, possibly because of remembered text included as context. No memory was committed; retrying will not help.', 422);
+        throw new MemoryError('ai_unavailable', `Azure model request failed (${response.status}); no memory was committed.`, 503);
+      }
+      return result = await response.json();
     } catch (error) {
       if (error instanceof MemoryError) throw error;
+      failure = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
       throw new MemoryError('ai_unavailable', 'Azure model request failed; retry with the same idempotency key.', 503);
+    } finally {
+      const usage = result?.usage, choice = result?.choices?.[0];
+      telemetry.event('ai.call', {
+        props:{ kind, model:body.model, ok:Boolean(result), http_status:status, finish_reason:choice?.finish_reason, error_message:failure },
+        metrics:{ duration_ms:elapsed(start), prompt_tokens:usage?.prompt_tokens, completion_tokens:usage?.completion_tokens,
+          reasoning_tokens:usage?.completion_tokens_details?.reasoning_tokens, cached_tokens:usage?.prompt_tokens_details?.cached_tokens },
+        // Embedding vectors are never logged; chat output is the model's structured reply.
+        content:{ input, output:choice?.message?.content }
+      });
     }
   }
   private async structured<T>(name: string, schema: z.ZodType<T>, system: string, data: unknown): Promise<T> {
     const jsonSchema = z.toJSONSchema(schema);
     delete jsonSchema.$schema;
-    const result = await this.request('chat/completions', {
+    const result = await this.request(name, 'chat/completions', {
       model: this.config.AZURE_OPENAI_CHAT_DEPLOYMENT,
       messages: [{role:'system',content:system},{role:'user',content:JSON.stringify(data)}],
       response_format: { type:'json_schema', json_schema:{ name, strict:true, schema:jsonSchema } },
       max_completion_tokens:12000
-    });
+    }, data);
     try {
       requireThat(result.choices?.[0]?.finish_reason === 'stop', 'ai_incomplete', 'The model did not complete a supported response.', 503);
       return schema.parse(JSON.parse(result.choices[0].message.content));
@@ -84,7 +105,7 @@ export class AzureAI implements MemoryAI {
     if(!texts.length)return [];
     // A UTF-8 byte cap stays below embedding token limits even for non-Latin text.
     const inputs=texts.map(text=>Buffer.from(text).subarray(0,6000).toString('utf8'));
-    const result = await this.request('embeddings', { model:this.config.AZURE_OPENAI_EMBEDDING_DEPLOYMENT, input:inputs, dimensions:1536 });
+    const result = await this.request('embedding', 'embeddings', { model:this.config.AZURE_OPENAI_EMBEDDING_DEPLOYMENT, input:inputs, dimensions:1536 }, inputs);
     requireThat(Array.isArray(result.data) && result.data.length===texts.length,'ai_invalid_embedding','Azure returned an incomplete embedding batch.',503);
     const data=[...result.data].sort((a,b)=>a.index-b.index);
     return data.map((item,index)=>{

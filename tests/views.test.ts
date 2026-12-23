@@ -121,6 +121,16 @@ it('defers questions about a different or unrecognized subject to semantic recal
   expect(slow).toHaveBeenCalledTimes(3);
 });
 
+it('answers birthday wordings from the view, including abbreviations and filler words',async()=>{
+  const {actor,self,ai,memory,lookup}=fixture();
+  ai.extractions.push(extraction(self,[{predicate:'birthday',value:'1991-05-21',quote:'1991-05-21',value_quote:'1991-05-21'}]));
+  await memory.remember(actor,'1991-05-21',context,randomUUID());
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({answer:'semantic'} as any);
+  for(const question of ['What is my DOB?','birthday','What is my date of birth?','What is my birthdate?'])
+    expect(await lookup(question),question).toMatchObject({mode:'fast',claims:[{predicate:'date_of_birth',value:'1991-05-21'}]});
+  expect(slow).not.toHaveBeenCalled();
+});
+
 it('does not infer laptop use from an inquiry, but still finds the question on request',async()=>{
   const {actor,self,ai,memory,lookup}=fixture();
   const save=async(predicate:string,value:string)=>{

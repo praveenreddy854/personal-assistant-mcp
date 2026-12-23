@@ -19,6 +19,11 @@ param modelResourceGroup string = resourceGroup().name
 param chatDeployment string = 'memory-reasoning'
 param embeddingDeployment string = 'memory-embedding'
 param embeddingVersion string = 'memory-embedding-v1'
+@description('Existing Application Insights resource in this resource group. The app sends telemetry with its managed identity.')
+param appInsightsName string
+@description('true: include memory content (questions, answers, claim values, quotes) in telemetry. It is kept by Application Insights retention and is not removed by forget.')
+@allowed(['true', 'false'])
+param telemetryContent string = 'true'
 var suffix = uniqueString(resourceGroup().id, prefix)
 var appName = '${prefix}-${suffix}'
 var storageName = take('memory${suffix}', 24)
@@ -120,6 +125,9 @@ resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   sku: { name: 'FC1', tier: 'FlexConsumption' }
   properties: { reserved: true }
 }
+resource insights 'Microsoft.Insights/components@2020-02-02' existing = {
+  name: appInsightsName
+}
 resource app 'Microsoft.Web/sites@2024-04-01' = {
   name: appName
   location: location
@@ -170,6 +178,10 @@ resource appSettings 'Microsoft.Web/sites/config@2024-04-01' = {
     AZURE_OPENAI_CHAT_DEPLOYMENT: chatDeployment
     AZURE_OPENAI_EMBEDDING_DEPLOYMENT: embeddingDeployment
     EMBEDDING_VERSION: embeddingVersion
+    // Entra ID ingestion with the app's managed identity; the connection string only locates the resource.
+    APPLICATIONINSIGHTS_CONNECTION_STRING: insights.properties.ConnectionString
+    APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'Authorization=AAD'
+    TELEMETRY_CONTENT: telemetryContent
   }
 }
 
@@ -195,6 +207,16 @@ resource directoryRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments
     roleDefinitionId: '${cosmos.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000001'
     scope: '${cosmos.id}/dbs/${database.name}/colls/${identities.name}'
   }
+}
+resource telemetryRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: insights
+  name: guid(insights.id, app.id, 'monitoring-metrics-publisher')
+  // Monitoring Metrics Publisher: required for Entra ID ingestion.
+  properties: { principalId: app.identity.principalId, principalType: 'ServicePrincipal', roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb') }
+}
+module workbook './workbook.bicep' = {
+  name: 'memory-workbook-${suffix}'
+  params: { appInsightsName: appInsightsName, location: location }
 }
 module modelAccess './model-access.bicep' = {
   name: 'memory-model-access-${suffix}'

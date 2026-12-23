@@ -1,0 +1,73 @@
+import { createHash } from 'node:crypto';
+import { DefaultAzureCredential, type TokenCredential } from '@azure/identity';
+
+// Application Insights telemetry. Metadata (IDs, ranks, scores, counts, timings,
+// error codes) is always sent. Memory content (questions, answers, claim values,
+// quotes, form values) is sent unless TELEMETRY_CONTENT=false. Content copied to
+// Application Insights is retained by its own policy and is NOT removed by forget.
+export type TelemetryItem = { name:string; properties:Record<string,string>; measurements:Record<string,number> };
+type Data = { props?:Record<string,unknown>; metrics?:Record<string,number|undefined>; content?:unknown };
+const chunk=8000,maxChunks=4;
+const listeners=new Set<(item:TelemetryItem)=>void>();
+let client:any,base:Record<string,string>={},sendContent=true;
+
+// Credentials are never content, even when content logging is on.
+const secrets=new Set(['pairing_code','capture_token','token','api-key','authorization']);
+const text=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,(key,v)=>secrets.has(key.toLowerCase())&&v?'[redacted]':v);
+export const actorKey=(actor:{issuer:string;subject:string})=>createHash('sha256').update(`${actor.issuer}\n${actor.subject}`).digest('hex').slice(0,16);
+export const elapsed=(start:number)=>Math.round((performance.now()-start)*10)/10;
+
+/** Resolve a connection string from an Application Insights resource ID using Entra ID (ARM read). */
+async function lookupConnectionString(resourceId:string,credential:TokenCredential){
+  const token=await credential.getToken('https://management.azure.com/.default');
+  const response=await fetch(`https://management.azure.com${resourceId}?api-version=2020-02-02`,{headers:{Authorization:`Bearer ${token?.token}`}});
+  if(!response.ok)throw new Error(`Could not read Application Insights resource (${response.status}).`);
+  return (await response.json()).properties?.ConnectionString as string;
+}
+
+export const telemetry={
+  get content(){return sendContent;},
+  get enabled(){return Boolean(client);},
+  /**
+   * Starts Application Insights. Key-based ingestion uses APPLICATIONINSIGHTS_CONNECTION_STRING as-is.
+   * Without a connection string, APPLICATIONINSIGHTS_RESOURCE_ID resolves one and ingestion uses Entra ID.
+   * APPLICATIONINSIGHTS_AUTHENTICATION_STRING=Authorization=AAD also forces Entra ID ingestion.
+   */
+  async start(options:{connectionString?:string;resourceId?:string;authentication?:string;content?:boolean;role:string;credential?:TokenCredential;console?:boolean}){
+    sendContent=options.content??true;
+    if(client||(!options.connectionString&&!options.resourceId))return false;
+    const credential=options.credential??new DefaultAzureCredential();
+    const entra=!options.connectionString||/Authorization=AAD/i.test(options.authentication??'');
+    const connectionString=options.connectionString??await lookupConnectionString(options.resourceId!,credential);
+    process.env.OTEL_SERVICE_NAME??=options.role;
+    // CommonJS package: Node exposes module.exports as default; some loaders return it directly.
+    const loaded:any=await import('applicationinsights'),insights=typeof loaded.default?.setup==='function'?loaded.default:loaded;
+    insights.setup(connectionString).setAutoCollectConsole(options.console??true,options.console??true);
+    if(entra)insights.defaultClient.config.aadTokenCredential=credential;
+    insights.start();
+    client=insights.defaultClient;
+    return true;
+  },
+  /** Properties added to every item, e.g. eval run and case identifiers. */
+  setBase(props:Record<string,unknown>){base=Object.fromEntries(Object.entries(props).filter(([,v])=>v!==undefined).map(([k,v])=>[k,text(v)]));},
+  listen(fn:(item:TelemetryItem)=>void){listeners.add(fn);return ()=>void listeners.delete(fn);},
+  event(name:string,data:Data={}){
+    const properties:Record<string,string>={...base};
+    for(const [key,value] of Object.entries(data.props??{}))if(value!==undefined&&value!==null)properties[key]=text(value).slice(0,chunk);
+    if(sendContent&&data.content!==undefined){
+      const body=text(data.content)??'';
+      for(let i=0;i<maxChunks&&i*chunk<body.length;i++)properties[i?`content_${i+1}`:'content']=body.slice(i*chunk,(i+1)*chunk);
+      if(body.length>chunk*maxChunks)properties.content_truncated='true';
+    }
+    const measurements:Record<string,number>={};
+    for(const [key,value] of Object.entries(data.metrics??{}))if(typeof value==='number'&&Number.isFinite(value))measurements[key]=value;
+    const item={name,properties,measurements};
+    for(const listener of listeners)listener(item);
+    client?.trackEvent(item);
+  },
+  exception(error:unknown,props:Record<string,unknown>={}){
+    const exception=error instanceof Error?error:new Error(String(error));
+    client?.trackException({exception,properties:{...base,...Object.fromEntries(Object.entries(props).map(([k,v])=>[k,text(v)]))}});
+  },
+  async flush(){await client?.flush();}
+};

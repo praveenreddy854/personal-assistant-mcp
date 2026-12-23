@@ -1,0 +1,454 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "# Personal memory: evals and retrieval\nCompare eval runs (pick a suite, then a baseline and current run) and watch tool, search and model performance. Memory content appears in `customDimensions.content` unless `TELEMETRY_CONTENT=false`."
+      },
+      "name": "title"
+    },
+    {
+      "type": 9,
+      "name": "parameters",
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "parameters": [
+          {
+            "id": "4fa332ce-7098-5c65-84eb-959840c517bd",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "value": {
+              "durationMs": 2592000000
+            },
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 7776000000
+                }
+              ],
+              "allowCustom": true
+            }
+          },
+          {
+            "id": "be7f2989-747c-59ea-b9ce-47bc23684245",
+            "version": "KqlParameterItem/1.0",
+            "name": "Suite",
+            "label": "Eval suite",
+            "type": 2,
+            "isRequired": true,
+            "query": "customEvents\n| where name == 'eval.case'\n| summarize t = max(timestamp) by suite = tostring(customDimensions.suite)\n| order by t desc\n| extend rn = row_number()\n| project value = suite, label = suite, selected = rn == 1",
+            "typeSettings": {
+              "showDefault": false
+            },
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.insights/components"
+          },
+          {
+            "id": "4cbb7a6b-2c77-506a-9629-d735bac026fe",
+            "version": "KqlParameterItem/1.0",
+            "name": "Current",
+            "label": "Current run",
+            "type": 2,
+            "isRequired": true,
+            "query": "customEvents\n| where name == 'eval.case' and tostring(customDimensions.suite) == '{Suite}'\n| summarize t = max(timestamp), passed = countif(tostring(customDimensions.state) == 'passed'), cases = count(),\n    sha = take_any(tostring(customDimensions.git_sha)), dirty = take_any(tostring(customDimensions.git_dirty)), label = take_any(tostring(customDimensions.label))\n    by run = tostring(customDimensions.run_id)\n| order by t desc\n| extend rn = row_number()\n| project value = run, label = strcat(format_datetime(t, 'yyyy-MM-dd HH:mm'), ' \u00b7 ', sha, iff(dirty == 'true', '+dirty', ''), iff(isempty(label), '', strcat(' \u00b7 ', label)), ' \u00b7 ', passed, '/', cases), selected = rn == 1",
+            "typeSettings": {
+              "showDefault": false
+            },
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.insights/components"
+          },
+          {
+            "id": "44509683-5ba0-5852-904c-edc7a84c2d57",
+            "version": "KqlParameterItem/1.0",
+            "name": "Baseline",
+            "label": "Baseline run",
+            "type": 2,
+            "isRequired": true,
+            "query": "customEvents\n| where name == 'eval.case' and tostring(customDimensions.suite) == '{Suite}'\n| summarize t = max(timestamp), passed = countif(tostring(customDimensions.state) == 'passed'), cases = count(),\n    sha = take_any(tostring(customDimensions.git_sha)), dirty = take_any(tostring(customDimensions.git_dirty)), label = take_any(tostring(customDimensions.label))\n    by run = tostring(customDimensions.run_id)\n| order by t desc\n| extend rn = row_number()\n| project value = run, label = strcat(format_datetime(t, 'yyyy-MM-dd HH:mm'), ' \u00b7 ', sha, iff(dirty == 'true', '+dirty', ''), iff(isempty(label), '', strcat(' \u00b7 ', label)), ' \u00b7 ', passed, '/', cases), selected = rn == 2",
+            "typeSettings": {
+              "showDefault": false
+            },
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.insights/components"
+          },
+          {
+            "id": "26a15ca3-c568-5a3a-a368-b0255be86b93",
+            "version": "KqlParameterItem/1.0",
+            "name": "Role",
+            "label": "Service role",
+            "type": 2,
+            "isRequired": true,
+            "query": "customEvents\n| where name in ('mcp.tool', 'search.stage', 'ai.call')\n| summarize n = count() by role = cloud_RoleName\n| project value = role, label = role, selected = role == 'personal-memory-mcp'",
+            "typeSettings": {
+              "showDefault": false
+            },
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.insights/components"
+          }
+        ]
+      }
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Eval history",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.case'\n| summarize timestamp = max(timestamp), pass_rate = round(100.0 * avg(todouble(customMeasurements.passed)), 1)\n    by run_id = tostring(customDimensions.run_id), suite = tostring(customDimensions.suite)\n| project timestamp, suite, pass_rate\n| order by timestamp asc",
+              "size": 0,
+              "title": "Pass rate per run (%)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "linechart",
+              "timeContextFromParameter": "TimeRange",
+              "chartSettings": {
+                "xAxis": "timestamp",
+                "yAxis": [
+                  "pass_rate"
+                ],
+                "group": "suite",
+                "createOtherGroup": 0
+              }
+            },
+            "name": "pass-rate"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.run'\n| project timestamp, profile = tostring(customDimensions.profile), suites = tostring(customDimensions.suites),\n    label = tostring(customDimensions.label), git_sha = tostring(customDimensions.git_sha), dirty = tostring(customDimensions.git_dirty),\n    passed = toint(customMeasurements.passed), failed = toint(customMeasurements.failed), cases = toint(customMeasurements.cases),\n    pass_rate = round(100.0 * todouble(customMeasurements.pass_rate), 1), minutes = round(todouble(customMeasurements.duration_ms) / 60000, 1),\n    chat = tostring(customDimensions.chat_deployment), run_id = tostring(customDimensions.run_id)\n| order by timestamp desc",
+              "size": 0,
+              "title": "Runs",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "runs"
+          }
+        ]
+      },
+      "name": "history"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Baseline vs current: {Suite}",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let pick = (run: string) { customEvents | where name == 'eval.case' and tostring(customDimensions.run_id) == run and tostring(customDimensions.suite) == '{Suite}'\n    | summarize arg_max(timestamp, *) by case = tostring(customDimensions.case)\n    | project case, state = tostring(customDimensions.state), ms = todouble(customMeasurements.duration_ms), error = tostring(customDimensions.error) };\npick('{Current}')\n| join kind = fullouter (pick('{Baseline}')) on case\n| extend case = coalesce(case, case1)\n| extend change = case(state == state1, 'same', isempty(state1), 'new', isempty(state), 'removed', state == 'passed', 'fixed', 'regressed')\n| project change, case, baseline = state1, current = state, baseline_ms = round(ms1, 0), current_ms = round(ms, 0), error\n| order by case(change == 'regressed', 0, change == 'fixed', 1, change == 'new', 2, change == 'removed', 3, 4) asc, case asc",
+              "size": 0,
+              "title": "Case results (regressed first)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "case-changes"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let pick = (run: string) { customEvents | where name == 'eval.case' and tostring(customDimensions.run_id) == run and tostring(customDimensions.suite) == '{Suite}'\n    | summarize arg_max(timestamp, customMeasurements) by case = tostring(customDimensions.case)\n    | mv-expand kind = array kv = customMeasurements\n    | project case, metric = tostring(kv[0]), value = todouble(kv[1]) };\npick('{Current}')\n| join kind = fullouter (pick('{Baseline}')) on case, metric\n| project case = coalesce(case, case1), metric = coalesce(metric, metric1), baseline = round(value1, 4), current = round(value, 4), delta = round(value - value1, 4)\n| where metric !in ('passed')\n| order by abs(delta) desc, case asc",
+              "size": 0,
+              "title": "Metric changes per case",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "metric-deltas"
+          }
+        ]
+      },
+      "name": "compare"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Retrieval methods: current vs baseline",
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "Each method is scored on the same labelled questions. **recall@10**: share of labelled facts in the top 10. **MRR**: 1/rank of the first labelled fact. **precision**: share of returned claims that are labelled. `recall.context` is everything the answer model saw."
+            },
+            "name": "retrieval-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.retrieval' and tostring(customDimensions.run_id) in ('{Current}', '{Baseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{Current}', 'current', 'baseline'), method = tostring(customDimensions.method)\n| summarize hit_at_1 = avg(todouble(customMeasurements.hit_at_1)), recall_at_10 = avg(todouble(customMeasurements.recall_at_10)),\n    mrr = avg(todouble(customMeasurements.mrr)), precision = avg(todouble(customMeasurements.precision)), latency_ms = avg(todouble(customMeasurements.latency_ms)) by method, run\n| summarize cur_hit = round(sumif(hit_at_1, run == 'current'), 3), base_hit = round(sumif(hit_at_1, run == 'baseline'), 3),\n    cur_recall10 = round(sumif(recall_at_10, run == 'current'), 3), base_recall10 = round(sumif(recall_at_10, run == 'baseline'), 3),\n    cur_mrr = round(sumif(mrr, run == 'current'), 3), base_mrr = round(sumif(mrr, run == 'baseline'), 3),\n    cur_precision = round(sumif(precision, run == 'current'), 3), base_precision = round(sumif(precision, run == 'baseline'), 3),\n    cur_latency_ms = round(sumif(latency_ms, run == 'current'), 1), base_latency_ms = round(sumif(latency_ms, run == 'baseline'), 1) by method\n| extend mrr_delta = round(cur_mrr - base_mrr, 3)\n| order by cur_mrr desc",
+              "size": 0,
+              "title": "Averages by method",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "retrieval-methods"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.retrieval' and tostring(customDimensions.run_id) == '{Current}'\n| summarize mrr = round(avg(todouble(customMeasurements.mrr)), 3), recall_at_10 = round(avg(todouble(customMeasurements.recall_at_10)), 3) by method = tostring(customDimensions.method)\n| order by mrr desc",
+              "size": 0,
+              "title": "MRR by method (current run)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "barchart",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "retrieval-chart"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.retrieval' and tostring(customDimensions.run_id) in ('{Current}', '{Baseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{Current}', 'current', 'baseline')\n| summarize mrr = avg(todouble(customMeasurements.mrr)) by question = tostring(customDimensions.question_id), method = tostring(customDimensions.method), run\n| summarize cur = sumif(mrr, run == 'current'), base = sumif(mrr, run == 'baseline'), has_base = countif(run == 'baseline') by question, method\n| extend cell = strcat(round(cur, 2), iff(has_base > 0, strcat(' [', round(base, 2), ']'), ''))\n| evaluate pivot(method, take_any(cell), question)",
+              "size": 0,
+              "title": "Per-question MRR (current, with baseline in brackets)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "retrieval-questions"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.retrieval'\n| summarize timestamp = max(timestamp), mrr = round(avg(todouble(customMeasurements.mrr)), 3) by run = tostring(customDimensions.run_id), method = tostring(customDimensions.method)\n| project timestamp, method, mrr\n| order by timestamp asc",
+              "size": 0,
+              "title": "MRR trend by method",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "linechart",
+              "timeContextFromParameter": "TimeRange",
+              "chartSettings": {
+                "xAxis": "timestamp",
+                "yAxis": [
+                  "mrr"
+                ],
+                "group": "method",
+                "createOtherGroup": 0
+              }
+            },
+            "name": "retrieval-trend"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.retrieval' and tostring(customDimensions.run_id) == '{Current}' and tostring(customDimensions.method) == 'auto'\n| summarize questions = count(), mrr = round(avg(todouble(customMeasurements.mrr)), 3), latency_ms = round(avg(todouble(customMeasurements.latency_ms)), 0) by route = tostring(customDimensions.route)",
+              "size": 0,
+              "title": "How auto recall answered (current run)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "retrieval-routes"
+          }
+        ]
+      },
+      "name": "retrieval",
+      "conditionalVisibility": {
+        "parameterName": "Suite",
+        "comparison": "isEqualTo",
+        "value": "retrieval"
+      }
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Agent scenarios: current vs baseline",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.agent' and tostring(customDimensions.run_id) in ('{Current}', '{Baseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{Current}', 'current', 'baseline')\n| summarize pass_rate = avg(todouble(customMeasurements.passed)), attempts = count(), tool_calls = avg(todouble(customMeasurements.tool_calls)), latency_s = avg(todouble(customMeasurements.latency_ms)) / 1000\n    by scenario = tostring(customDimensions.scenario), scenario_kind = tostring(customDimensions.kind), run\n| summarize current = round(100 * sumif(pass_rate, run == 'current'), 0), baseline = round(100 * sumif(pass_rate, run == 'baseline'), 0),\n    attempts = sumif(attempts, run == 'current'), avg_tool_calls = round(sumif(tool_calls, run == 'current'), 1), avg_latency_s = round(sumif(latency_s, run == 'current'), 1) by scenario, scenario_kind\n| order by scenario_kind desc, current asc",
+              "size": 0,
+              "title": "Pass rate per scenario",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "agent-scenarios"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.agent' and tostring(customDimensions.run_id) == '{Current}' and tostring(customDimensions.passed) == 'false'\n| project timestamp, scenario = tostring(customDimensions.scenario), attempt = tostring(customDimensions.attempt), failures = tostring(customDimensions.failures),\n    tools = tostring(customDimensions.tools), transcript = tostring(customDimensions.content)\n| order by scenario asc",
+              "size": 0,
+              "title": "Failed attempts (current run)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "agent-failures"
+          }
+        ]
+      },
+      "name": "agent",
+      "conditionalVisibility": {
+        "parameterName": "Suite",
+        "comparison": "isEqualTo",
+        "value": "agent"
+      }
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Service performance ({Role})",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'mcp.tool' and cloud_RoleName == '{Role}'\n| extend tool = tostring(customDimensions.tool), ok = tostring(customDimensions.ok) == 'true', ms = todouble(customMeasurements.duration_ms)\n| summarize calls = count(), errors = countif(not(ok)), p50_ms = round(percentile(ms, 50), 0), p95_ms = round(percentile(ms, 95), 0),\n    top_error = take_anyif(tostring(customDimensions.error_code), not(ok)) by tool\n| extend error_rate = round(100.0 * errors / calls, 1)\n| order by calls desc",
+              "size": 0,
+              "title": "Tool calls",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "tools"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'mcp.tool' and cloud_RoleName == '{Role}'\n| summarize calls = count() by bin(timestamp, {TimeRange:grain}), tool = tostring(customDimensions.tool)",
+              "size": 0,
+              "title": "Tool calls over time",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "timechart",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "tools-trend"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'search.stage' and cloud_RoleName == '{Role}'\n| extend method = tostring(customDimensions.method), ms = todouble(customMeasurements.duration_ms), n = todouble(customMeasurements.candidates)\n| summarize runs = count(), p50_ms = round(percentile(ms, 50), 1), p95_ms = round(percentile(ms, 95), 1), avg_candidates = round(avg(n), 1),\n    empty = countif(n == 0) by method\n| extend empty_pct = round(100.0 * empty / runs, 1)\n| order by method asc",
+              "size": 0,
+              "title": "Search stages",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "stages"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'search.stage' and cloud_RoleName == '{Role}' and tostring(customDimensions.method) == 'fast_view'\n| summarize lookups = count() by outcome = tostring(customDimensions.outcome), reason = tostring(customDimensions.miss_reason), mode = tostring(customDimensions.requested_mode)\n| order by lookups desc",
+              "size": 0,
+              "title": "Fast path: hits and miss reasons",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "fast-path"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'ai.call' and cloud_RoleName == '{Role}'\n| extend call_kind = tostring(customDimensions.kind), ok = tostring(customDimensions.ok) == 'true', ms = todouble(customMeasurements.duration_ms)\n| summarize calls = count(), failures = countif(not(ok)), p50_ms = round(percentile(ms, 50), 0), p95_ms = round(percentile(ms, 95), 0),\n    prompt_tokens = sum(todouble(customMeasurements.prompt_tokens)), completion_tokens = sum(todouble(customMeasurements.completion_tokens)),\n    reasoning_tokens = sum(todouble(customMeasurements.reasoning_tokens)) by call_kind, model = tostring(customDimensions.model)\n| order by calls desc",
+              "size": 0,
+              "title": "Model calls",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "ai"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'ai.call' and cloud_RoleName == '{Role}'\n| summarize p95_ms = percentile(todouble(customMeasurements.duration_ms), 95) by bin(timestamp, {TimeRange:grain}), call_kind = tostring(customDimensions.kind)",
+              "size": 0,
+              "title": "Model latency p95 over time (ms)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "timechart",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "ai-latency"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "exceptions\n| where cloud_RoleName == '{Role}'\n| project timestamp, type, outerMessage, tool = tostring(customDimensions.tool), route = tostring(customDimensions.route), operation_Id\n| order by timestamp desc",
+              "size": 0,
+              "title": "Unexpected errors",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange"
+            },
+            "name": "exceptions"
+          }
+        ]
+      },
+      "name": "service"
+    }
+  ],
+  "fallbackResourceIds": [],
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

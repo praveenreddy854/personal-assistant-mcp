@@ -94,9 +94,10 @@ export class Tx {
   }
   async semantic(embedding:number[],version:string,query:Query,limit=60){
     const q=predicate('claims',this.vault,{...query,where:{...query.where,embedding_version:version}});
-    const response=await this.db.container.items.query<any>({query:`SELECT TOP ${limit} c.data FROM c WHERE ${q.where} AND IS_ARRAY(c.embedding) ORDER BY VectorDistance(c.embedding,@embedding)`,
+    const response=await this.db.container.items.query<any>({query:`SELECT TOP ${limit} c.data, VectorDistance(c.embedding,@embedding) AS score FROM c WHERE ${q.where} AND IS_ARRAY(c.embedding) ORDER BY VectorDistance(c.embedding,@embedding)`,
       parameters:[...q.parameters,{name:'@embedding',value:embedding}]},{partitionKey:this.vault,consistencyLevel:'Strong',maxItemCount:100}).fetchAll();
-    return response.resources.map(row=>row.data);
+    // Cosine similarity: higher is closer.
+    return response.resources.map(row=>({data:row.data,score:row.score as number}));
   }
 }
 

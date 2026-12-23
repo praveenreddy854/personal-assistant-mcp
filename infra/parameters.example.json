@@ -16,6 +16,9 @@
     },
     "authMode": {
       "value": "token"
+    },
+    "appInsightsName": {
+      "value": "EXISTING_APPLICATION_INSIGHTS"
     }
   }
 }
