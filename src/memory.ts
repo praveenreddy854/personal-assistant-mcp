@@ -28,6 +28,11 @@ function searchStage(method:string,start:number,question:string,hits:{claim:any;
     content:{question,candidates:top.map((h,rank)=>({rank:rank+1,id:h.claim.id,score:h.score,subject_id:h.claim.subject_id,predicate:h.claim.predicate,value:h.claim.value,qualifiers:h.claim.qualifiers,status:h.claim.status}))}});
 }
 
+/** One write step of remember/form ingest: counts and outcome always; source text and extraction when content telemetry is on. */
+function writeStage(stage:string,start:number,props:Record<string,unknown>,metrics:Record<string,number>={},content?:unknown){
+  telemetry.event('write.stage',{props:{stage,...props},metrics:{duration_ms:elapsed(start),...metrics},content});
+}
+
 export class MemoryService {
   constructor(public db:Database,public ai:MemoryAI,public embeddingVersion:string){}
   async snapshot(actor:Actor,text:string):Promise<Snapshot>{
@@ -60,9 +65,15 @@ export class MemoryService {
     requireThat(source.text.trim()&&source.text.length<=100000,'invalid_source','Provide 1–100000 characters of source information.');
     // In the shared family vault, bind the request UUID to the member so another member can't replay it.
     const digest=hash(actor.issuer==='family-token'?{source,member:actor.subject}:source),cached=await this.reserve(actor,key,digest);if(cached)return cached;
+    let step='extract',start=performance.now();
     try{
       let snapshot=await this.snapshot(actor,source.text);
       const extraction=ExtractionSchema.parse(await this.ai.extract(source.text,source.context,snapshot));
+      const changes=(change:string)=>extraction.claims.filter(c=>c.change===change).length;
+      writeStage('extract',start,{source_kind:source.kind,clarification:Boolean(extraction.clarification)},
+        {claims:extraction.claims.length,entities:extraction.entities.length,new_entities:extraction.entities.filter(e=>!e.existing_id).length,
+          corrections:changes('correction'),transitions:changes('transition'),retractions:changes('retraction'),context_claims:snapshot.claims.length},
+        {text:source.text,extraction});
       if(extraction.clarification){
         const result={status:'needs_clarification',question:extraction.clarification};
         await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);requireThat(row&&!row.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);await tx.set('operations',key,{result,lease_until:null});});return result;
@@ -81,7 +92,12 @@ export class MemoryService {
         const entities=ids.length?await tx.find('entities',{where:{id:ids}}):[];
         return {...snapshot,entities:markSelf(tx,[...new Map([...snapshot.entities,...entities].map(e=>[e.id,e])).values()]),claims:[...new Map([...snapshot.claims,...existing.map(claimRow)].map(c=>[c.id,c])).values()]};
       });
-      const plan=await this.plan(source,snapshot,extraction);
+      step='plan';start=performance.now();
+      const plan=await this.plan(source,snapshot,extraction),review=plan.claims.some(c=>c.targets.length>0||c.change!=='add');
+      writeStage('plan',start,{source_kind:source.kind,outcome:review?'approval_required':'save'},
+        {claims:plan.claims.length,new_entities:plan.entities.length,targeted:plan.claims.filter(c=>c.targets.length).length,
+          duplicates:plan.claims.filter(c=>snapshot.claims.some(old=>old.id===c.id)).length});
+      step='commit';
       return await this.db.withVault(actor,true,async tx=>{
         const replay=await tx.get('operations',key);
         requireThat(replay&&!replay.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);
@@ -90,7 +106,7 @@ export class MemoryService {
         requireThat(tx.revision===snapshot.revision,'concurrent_change','Memory changed during interpretation. Retry the same UUID.',409);
         await this.checkForm(tx,plan.source);
         let result;
-        if(plan.claims.some(c=>c.targets.length>0||c.change!=='add')){
+        if(review){
           const preview=plan.claims.map(c=>({subject:plan.entities.find(e=>e.id===c.subject_id)?.name??snapshot.entities.find(e=>e.id===c.subject_id)?.name,predicate:c.predicate,value:c.value,object:c.object_id,change:c.change,valid_from:c.valid_from,valid_to:c.valid_to,
             existing:snapshot.claims.filter(old=>c.targets.some(t=>t.id===old.id)).map(old=>({id:old.id,value:old.value,object_id:old.object_id,status:old.status})),quote:c.quote}));
           result=await this.proposal(tx,actor,'edit',plan,preview,'Show this exact proposal. A fully specified direct user edit counts as approval; otherwise ask. Relay the actual user message with decide_change.');
@@ -98,6 +114,7 @@ export class MemoryService {
         await tx.set('operations',key,{result,lease_until:null});return result;
       });
     }catch(error){
+      writeStage('failed',start,{source_kind:source.kind,step,error_code:error instanceof MemoryError?error.code:'internal_error'});
       await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);if(row&&!row.forgotten&&row.result?.status==='processing')await tx.set('operations',key,{lease_until:now()});}).catch(()=>{});throw error;
     }
   }
@@ -171,6 +188,7 @@ export class MemoryService {
     requireThat(row&&row.status==='draft'&&row.revision===source.form_revision,'stale_form','The form changed or was finalized. Capture a new final snapshot.',409);
   }
   async applyPlan(tx:Tx,plan:Plan){
+    const started=performance.now();
     await this.checkForm(tx,plan.source);
     for(const entity of plan.entities){
       const candidates=await tx.find('entities',{where:{kind:entity.kind}});
@@ -213,6 +231,8 @@ export class MemoryService {
     }
     if(plan.source.form_session_id)await tx.set('form_sessions',plan.source.form_session_id,{status:'finalized',capture_hash:null,pair_hash:null});
     await this.db.bump(tx);
+    writeStage('commit',started,{source_kind:plan.source.kind},{claims:processed.size,entities:plan.entities.length,
+      superseded:plan.claims.filter(c=>c.change!=='add').reduce((sum,c)=>sum+c.targets.length,0)});
     return {status:'saved',claim_ids:unique(plan.claims.filter(c=>c.change!=='retraction').map(c=>c.id)),source_id:sourceId};
   }
   async decide(actor:Actor,id:string,decision:'approve'|'reject',userMessage:string){

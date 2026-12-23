@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type { Tx } from './db.js';
 import type { Claim } from './models.js';
+import { elapsed,telemetry } from './telemetry.js';
 
 // Only an index of live facts. Source text, quoted evidence and embeddings stay
 // in their canonical records. All reads use the authenticated vault partition.
@@ -35,6 +36,7 @@ function encode(rows:Entry[]|Topic[],revision:number) {
 }
 
 export async function rebuildViews(tx:Tx):Promise<Layers|undefined>{
+  const start=performance.now();
   const claims=await tx.find('claims',{where:{status:['active','historical']},orderBy:'recorded_at',descending:true,limit:maxCount+1});
   const groups=new Map<string,Topic>();
   const context:Entry[]=[];
@@ -59,6 +61,9 @@ export async function rebuildViews(tx:Tx):Promise<Layers|undefined>{
   }
   const overview=[...groups.values()];
   const l0=encode(overview,tx.revision),l1=encode(context,tx.revision);
+  // L0 is the topic directory, L1 the context index; L2 reads canonical claims.
+  telemetry.event('view.rebuild',{metrics:{duration_ms:elapsed(start),claims:claims.length,topics:overview.length,entries:context.length,
+    summaries:context.filter(e=>e.summary).length,overflow:!l0||!l1||claims.length>maxCount?1:0,l0_bytes:l0?.payload_gzip.length,l1_bytes:l1?.payload_gzip.length}});
   // Never leave the old payload behind on overflow, even during deletion replay.
   if(!l0||!l1||claims.length>maxCount){
     const marker={version,revision:tx.revision,overflow:true};

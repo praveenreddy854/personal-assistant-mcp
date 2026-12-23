@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { telemetry, type TelemetryItem } from '../../src/telemetry.js';
-import { recordEval } from './record.js';
+import { recordEval, stageScore } from './record.js';
 import { liveAI, timezone } from './live.js';
 import { liveVault } from './vault.js';
 
@@ -66,6 +66,13 @@ const cases: Case[] = [
   { id: 'miaAge', question: 'How old is my daughter?', who: 'mia', relevant: ['miaBirth'] },
   { id: 'spouse', question: 'Who is my spouse?', who: 'self', relevant: ['spouseLink'] }
 ];
+// What a correct answer must say, per question (checked against the answer model's text).
+const answers: Record<string, RegExp> = {
+  birth: /1991/, residence: /Dublin/i, work: /cartograph/i, allergy: /peanut/i, blood: /O\s*(neg|-)/i, car: /Subaru|Outback/i, passport: /2029/,
+  travel: /Kyoto/i, languages: /Bengali/i, doctor: /Okafor/i, meat: /vegetarian|\b(no|don't|do not)\b/i, fitness: /run/i, samBirthday: /1988|Feb|02-03/i,
+  samJob: /nurse/i, samMedicine: /penicillin/i, miaMeds: /Albuterol[\s\S]*Budesonide|Budesonide[\s\S]*Albuterol/i, miaInhaler: /Budesonide/i,
+  miaDrugAllergy: /\b(no|not|none)\b/i, miaSchool: /Maple Leaf/i, miaDoctor: /Chen/i, miaAge: /\b5\b|five/i, spouse: /Sam/
+};
 
 const methods = ['fast', 'keywords', 'auto', 'recall.keyword', 'recall.semantic', 'recall.fused', 'recall.context', 'answer'] as const;
 type Method = typeof methods[number];
@@ -136,9 +143,26 @@ describe('retrieval methods', () => {
       telemetry.event('eval.retrieval', { props: { question_id: c.id, method, route, relevant: c.relevant }, metrics: s,
         content: { question: c.question, ranked: r.ids.slice(0, 20).map(id => names.get(id) ?? id) } });
     }
+    // read: each search step; route: a fast-view answer must be complete (correctness), and a complete fast view
+    // should be used instead of slower full recall (efficiency).
+    for (const method of ['fast', 'keywords', 'recall.keyword', 'recall.semantic', 'recall.fused', 'recall.context'] as const) {
+      stageScore('read', method, scores[method].recall_at_10, 'recall_at_10');
+      stageScore('read', method, scores[method].mrr, 'mrr');
+    }
+    const route_detail = { route, fast_recall: scores.fast.recall_all };
+    if (route === 'fast_view') stageScore('read', 'route', scores.fast.recall_all === 1 ? 1 : 0, 'fast_answer_complete', route_detail);
+    else stageScore('read', 'route', scores.fast.recall_all === 1 ? 0 : 1, 'fast_used_when_possible', route_detail);
+    // use: the answer says the right thing, cites the labelled facts, and uses the relevant facts it was given.
+    const text = (answer.result as { answer?: string }).answer ?? '', cited = new Set(ranked.answer.ids);
+    const seen = ranked['recall.context'].ids.filter(id => relevant.has(id));
+    const correct = answers[c.id]!.test(text) ? 1 : 0;
+    stageScore('use', 'answer', correct, 'correct', { question: c.question, answer: text });
+    stageScore('use', 'citations', scores.answer.recall_all, 'recall');
+    stageScore('use', 'citations', scores.answer.precision, 'precision');
+    if (seen.length) stageScore('use', 'context_use', seen.filter(id => cited.has(id)).length / seen.length, 'relevant_used');
     recordEval({ inputs: { question: c.question, subject: c.who, relevant: c.relevant },
       outputs: { route, answer: (answer.result as { answer?: string }).answer, ...Object.fromEntries(methods.map(m => [m, ranked[m]!.ids.slice(0, 10).map(id => names.get(id) ?? id)])) },
-      metrics: Object.fromEntries(methods.flatMap(m => [[`${m}.recall_at_10`, scores[m].recall_at_10], [`${m}.mrr`, scores[m].mrr]])),
+      metrics: { ...Object.fromEntries(methods.flatMap(m => [[`${m}.recall_at_10`, scores[m].recall_at_10], [`${m}.mrr`, scores[m].mrr]])), answer_correct: correct },
       props: { route } });
     // End to end: the default recall must surface every labelled fact.
     expect(ranked.auto.ids).toEqual(expect.arrayContaining([...relevant]));
