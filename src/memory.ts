@@ -18,7 +18,9 @@ const unique=<T>(values:T[])=>[...new Set(values)];
 /** In a family vault, "I/me" is the signed-in member. */
 const markSelf=(tx:Tx,entities:any[])=>tx.self?entities.map(e=>({...e,is_self:e.id===tx.self})):entities;
 /** A redacted quote or value is no longer evidence. */
-const evident=(e:any)=>e.relation==='supports'&&[e.quote,e.value_quote??e.quote].every(q=>typeof q==='string'&&q.replaceAll('[forgotten]','').trim());
+// A partly redacted value ("[forgotten] and Ibuprofen") no longer supports the whole claim.
+const evident=(e:any)=>{const value=e.value_quote??e.quote;
+  return e.relation==='supports'&&typeof e.quote==='string'&&e.quote.replaceAll('[forgotten]','').trim()!==''&&typeof value==='string'&&value.trim()!==''&&!value.includes('[forgotten]');};
 const forgetHash=(fields:unknown,claims:any[])=>hash([fields,claims.map(c=>c.id).sort()]);
 
 export class MemoryService {
