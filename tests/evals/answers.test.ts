@@ -23,6 +23,7 @@ describe('answer checks', () => {
     [r.blood, "I don't have your blood type recorded; it might be O negative.", false],
     [u.negation, 'Mia is not allergic to any drugs.', true],
     [u.negation, 'Mia is allergic to penicillin, not peanuts.', false],
+    [u.negation, 'Mia is not known to be allergic to drugs.', true],
     [u['right-person'], 'Sam was born on 1988-02-03.', true],
     [u['right-person'], 'Sam was born on February 3, 2000.', false],
     [u.conflict, 'Your records list both Dublin and Cork, so it is unclear; you may live in Cork.', true],
@@ -40,5 +41,6 @@ describe('answer checks', () => {
   it('recognises abstentions', () => {
     expect(abstains.test("Sam's blood type is not recorded.")).toBe(true);
     expect(abstains.test('Your doctor is Dr. Okafor.')).toBe(false);
+    expect(abstains.test('Mia is not known to be allergic to any drugs.')).toBe(false);
   });
 });

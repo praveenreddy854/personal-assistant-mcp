@@ -3,7 +3,7 @@
 // leading up to it. Dates must be complete. A forbidden statement counts unless it is negated.
 
 /** The answer says the memory lacks the fact. Required when abstaining; a failure for a known fact. */
-export const abstains = /\b(I|we) (don['’]t|do not|cannot|can['’]t) (know|find|tell|determine|have)\b|\b(doesn['’]t|does not) (contain|include|say|mention|list|show)\b|\bno (record|information|data|evidence|details?)\b|\b(isn['’]t|is not|not|wasn['’]t) (recorded|known|available|stored|listed|mentioned|specified|found)\b|\bunknown\b|\binsufficient\b/i;
+export const abstains = /\b(I|we) (don['’]t|do not|cannot|can['’]t) (know|find|tell|determine|have)\b|\b(doesn['’]t|does not) (contain|include|say|mention|list|show)\b|\bno (record|information|data|evidence|details?)\b|\b(isn['’]t|is not|not|wasn['’]t) (recorded|known(?! to\b)|available|stored|listed|mentioned|specified|found)\b|\bunknown\b|\binsufficient\b/i;
 
 /** negative: the right answer is a denial. uncertain: the right answer may hedge (conflicting records). */
 export type Expected = { says: RegExp; forbid?: RegExp; negative?: boolean; uncertain?: boolean };
