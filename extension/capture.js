@@ -1,9 +1,9 @@
 (()=>{
   if(globalThis.__personalMemorySnapshot)return;
-  const deviceId=crypto.randomUUID(),seen=new Map(),forgotten=new Set();let bindingId,sequence=0,scanning=null,rerun=false;
+  const deviceId=crypto.randomUUID(),seen=new Map(),forgotten=new Set(),forgottenGroups=new Set();let bindingId,sequence=0,scanning=null,rerun=false;
   // A row keeps its key when another row is inserted, removed or moved.
   // Never recycle a sibling's key. It may already be tombstoned.
-  const controlKeys=new WeakMap(),nextInstance=new Map(),singletons=new Map(),tracked=new Map();
+  const controlKeys=new WeakMap(),nextInstance=new Map(),singletons=new Map(),tracked=new Map(),repeated=new Set();
   async function controlKey(element,base,type){
     const digest=await opaque(base);
     if(type==='radio')return {key:digest,digest}; // One logical answer for the entire group.
@@ -35,16 +35,17 @@
       const context=await chrome.runtime.sendMessage({type:'capture:get-context'});if(!context)return;
       if(bindingId!==context.bindingId){
         bindingId=context.bindingId;
-        seen.clear();forgotten.clear();tracked.clear();
+        seen.clear();forgotten.clear();forgottenGroups.clear();tracked.clear();
       }
-      const elements=all(document,'input,textarea,select'),events=[],radioSeen=new Set(),present=new Map();
+      const elements=all(document,'input,textarea,select'),events=[],radioSeen=new Set(),present=new Map(),live=new Map();
       for(const [index,element] of elements.entries()){
         const type=(element.type??element.tagName).toLowerCase();
         if(['password','hidden','file','submit','button','reset','image'].includes(type)||/(?:^|\s)(?:one-time-code|current-password|new-password|cc-\S+)(?:\s|$)/i.test(element.autocomplete)||element.disabled)continue;
         const form=element.form,formIndex=form?[...document.forms].indexOf(form):-1;
         let shadowPath='',node=element;
         while(node.getRootNode().host){node=node.getRootNode().host;shadowPath=`${node.tagName}#${node.id}|`+shadowPath;}
-        const identity=`${location.pathname}|${context.frameId}|${shadowPath}|${form?.id||form?.getAttribute('name')||formIndex}|${(type==='radio'?element.name:null)||element.id||element.name||label(element)||index}|${type}`;
+        const scope=`${location.pathname}|${context.frameId}|${shadowPath}|${form?.id||form?.getAttribute('name')||formIndex}|`;
+        const identity=scope+`${(type==='radio'?element.name:null)||element.id||element.name||label(element)||index}|${type}`;
         let fieldLabel=label(element),value,display;
         const legend=element.closest('fieldset')?.querySelector('legend')?.textContent?.trim();
         if(/\b(?:password|passcode|one[ -]time code|verification code|cvv|cvc|credit card number|social security number|ssn)\b/i.test(fieldLabel))continue;
@@ -53,7 +54,7 @@
           const group=elements.filter(e=>e.type==='radio'&&e.name===element.name&&e.form===form&&e.getRootNode()===element.getRootNode());
           const selected=group.find(e=>e.checked);
           value=selected?.value??null;
-          fieldLabel=legend||element.name||fieldLabel;
+          fieldLabel=(legend||element.name||fieldLabel).slice(0,500);
           if(selected)display=label(selected);
         }else if(type==='checkbox')value=element.checked;
         else if(element.tagName==='SELECT'&&element.multiple)value=[...element.selectedOptions].map(option=>option.value);
@@ -63,10 +64,15 @@
         }
         if(!display||display===String(value)||display===fieldLabel)display=undefined;
         else display=display.slice(0,1000);
-        const base=identity+(type==='checkbox'?`|${element.value}|${fieldLabel}`:'');
+        const suffix=type==='checkbox'?`|${element.value}|${fieldLabel}`:'',base=identity+suffix;
         const {key,digest}=await controlKey(element,base,type);
-        if(forgotten.has(key))continue;
-        present.set(key,{node:new WeakRef(element),digest,form:form&&new WeakRef(form)});
+        // Rows sharing a name are one logical group even when each control has a
+        // unique ID. Its rows cannot be told apart after a remount or reload.
+        const groupBase=scope+`${element.name||element.id||label(element)||index}|${type}`+suffix;
+        const group=groupBase===base?digest:await opaque(groupBase);
+        live.set(group,(live.get(group)??0)+1);
+        if(forgotten.has(key)||forgottenGroups.has(group))continue;
+        present.set(key,{node:new WeakRef(element),digest,group,form:form&&new WeakRef(form)});
         const leaf_label=fieldLabel;
         if(legend&&legend!==fieldLabel&&type!=='radio')fieldLabel=`${legend} – ${fieldLabel}`.slice(0,500);
         const serialized=JSON.stringify({value,label:fieldLabel,leaf_label,display});
@@ -74,15 +80,16 @@
           if(tracked.has(key))Object.assign(tracked.get(key),present.get(key));
           continue;
         }
-        events.push({event_id:crypto.randomUUID(),device_id:deviceId,sequence:++sequence,field_key:key,label:fieldLabel.slice(0,500),leaf_label,value,display,
+        events.push({event_id:crypto.randomUUID(),device_id:deviceId,sequence:++sequence,field_key:key,field_group:group,label:fieldLabel.slice(0,500),leaf_label,value,display,
           input_type:type,observed_at:new Date().toISOString(),page_path:location.pathname.slice(0,1000),origin});
       }
+      for(const [group,count] of live)if(count>1)repeated.add(group);
       // Retire a detached repeated control only in the same live form.
       // A page transition, hidden control or disabled field is not a removal.
       for(const [key,row] of tracked){
         if(present.has(key)||row.node.deref()?.isConnected||(row.form&&!row.form.deref()?.isConnected)||
-          row.page_path!==location.pathname.slice(0,1000)||nextInstance.get(row.digest)<2)continue;
-        events.push({event_id:crypto.randomUUID(),device_id:deviceId,sequence:++sequence,field_key:key,
+          row.page_path!==location.pathname.slice(0,1000)||(nextInstance.get(row.digest)<2&&!repeated.has(row.group)))continue;
+        events.push({event_id:crypto.randomUUID(),device_id:deviceId,sequence:++sequence,field_key:key,field_group:row.group,
           label:row.label,leaf_label:row.leaf_label,value:null,removed:true,input_type:row.input_type,
           observed_at:new Date().toISOString(),page_path:row.page_path,origin});
       }
@@ -105,7 +112,7 @@
   document.addEventListener('input',changed,true);document.addEventListener('change',changed,true);
   document.addEventListener('focusout',()=>void scan('user').catch(()=>{}),true);
   globalThis.__personalMemorySnapshot=()=>scan('snapshot');
-  globalThis.__personalMemoryForgetFields=(id,keys)=>{if(id!==bindingId)return;for(const key of keys){forgotten.add(key);seen.delete(key);tracked.delete(key);}};
+  globalThis.__personalMemoryForgetFields=(id,keys,groups=[])=>{if(id!==bindingId)return;for(const key of keys){forgotten.add(key);seen.delete(key);tracked.delete(key);}for(const group of groups)forgottenGroups.add(group);};
   setInterval(()=>void scan('programmatic').catch(()=>{}),1000);
   void scan().catch(()=>{});
 })();

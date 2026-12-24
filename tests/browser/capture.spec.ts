@@ -28,6 +28,9 @@ test.beforeAll(async()=>{
     <div id="shadow-host"></div><iframe src="/contact"></iframe></form>
     <script>document.querySelector('#shadow-host').attachShadow({mode:'open'}).innerHTML='<label for="sleep">Sleep hours</label><input id="sleep" type="number" value="7">';</script>
     </body></html>`));
+  site.get('/rows',(_req,res)=>res.send(`<!doctype html><html><body><form id="rows">
+    <label>Medication<input name="med"></label><label>Medication<input name="med"></label>
+    <label for="notes">Notes</label><textarea id="notes"></textarea></form></body></html>`));
   site.get('/contact',(_req,res)=>res.send('<label for="phone">Contact phone</label><input id="phone" type="tel">'));
   webServer=await listen(site);origin=url(webServer);
   temp=await mkdtemp(join(tmpdir(),'personal-memory-browser-'));const extension=join(temp,'extension');await cp(resolve('extension'),extension,{recursive:true});
@@ -42,10 +45,10 @@ test.afterAll(async()=>{
   await browser?.close();if(apiServer)await new Promise<void>(r=>apiServer.close(()=>r()));if(webServer)await new Promise<void>(r=>webServer.close(()=>r()));
   await f?.db.close();await admin?.close();if(temp)await rm(temp,{recursive:true,force:true});
 });
-async function begin(){
-  const page=await browser.newPage();await page.goto(origin+'/intake');
+async function begin(path='/intake'){
+  const page=await browser.newPage();await page.goto(origin+path);
   const session=await f.forms.start(f.actor,'Medical intake',origin);
-  const tabId=await worker.evaluate(async pageUrl=>(await chrome.tabs.query({url:pageUrl})).at(-1).id,origin+'/intake');
+  const tabId=await worker.evaluate(async pageUrl=>(await chrome.tabs.query({url:pageUrl})).at(-1).id,origin+path);
   const response=await popup.evaluate(data=>chrome.runtime.sendMessage({type:'capture:start',...data}),{server:base,code:session.pairing_code,tabId,pageOrigin:origin});
   expect(response).toEqual({ok:true});return {page,session};
 }
@@ -142,5 +145,27 @@ test('never replays an offline edit through a replacement token for the same dra
     offline=false;
     await popup.evaluate(()=>chrome.runtime.sendMessage({type:'capture:stop'}));
     await page.close();
+  }
+});
+
+test('never uploads a forgotten repeated row again after its controls are remounted',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'medication',value:'Aspirin',quote:'Medication Aspirin',value_quote:'Aspirin'}]));
+  const saved=await f.memory.remember(f.actor,'Medication Aspirin',sourceContext,randomUUID()) as any;
+  const {page,session}=await begin('/rows');
+  try{
+    const medications=async()=>(await f.forms.get(f.actor,session.session_id)).fields.filter(x=>x.label==='Medication').map(x=>x.value);
+    await page.locator('input[name=med]').first().fill('Aspirin');await page.locator('input[name=med]').last().fill('Ibuprofen');
+    await expect.poll(medications).toEqual(expect.arrayContaining(['Aspirin','Ibuprofen']));
+    const proposal=await f.memory.proposeForget(f.actor,saved.claim_ids,'Forget medication');
+    await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget medication');
+    await page.evaluate(()=>{for(const input of document.querySelectorAll('input[name=med]')){
+      const copy=input.cloneNode() as HTMLInputElement;copy.value='Aspirin';input.replaceWith(copy);
+    }});
+    await page.locator('#notes').fill('After remount');
+    await expect.poll(async()=>(await f.forms.get(f.actor,session.session_id)).fields.find(x=>x.label==='Notes')?.value,{timeout:15000}).toBe('After remount');
+    await expect.poll(()=>popup.evaluate(()=>chrome.runtime.sendMessage({type:'capture:status'})).then(s=>s.pending),{timeout:12000}).toBe(0);
+    expect(await medications()).toEqual([]);
+  }finally{
+    await popup.evaluate(()=>chrome.runtime.sendMessage({type:'capture:stop'}));await page.close();
   }
 });
