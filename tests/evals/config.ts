@@ -13,6 +13,6 @@ export function evalConfig(profile: 'offline' | 'live', include: string[], testT
   process.env.EVAL_GIT_DIRTY ??= String(git('status --porcelain') !== '');
   return defineConfig({
     test: { include, testTimeout, hookTimeout: testTimeout, fileParallelism: false,
-      setupFiles: ['tests/evals/setup.ts'], reporters: ['verbose', './tests/evals/reporter.ts'] }
+      setupFiles: ['tests/evals/no-cosmos.ts', 'tests/evals/setup.ts'], reporters: ['verbose', './tests/evals/reporter.ts'] }
   });
 }

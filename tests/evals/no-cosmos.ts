@@ -1,0 +1,17 @@
+import { vi } from 'vitest';
+
+// Evals use in-memory vaults only. Refuse to create any Cosmos DB client so no
+// eval (including agent scenarios that call forget) can reach a real account,
+// even when the signed-in Azure identity has data access.
+vi.mock('@azure/cosmos', async importOriginal => ({
+  ...await importOriginal<typeof import('@azure/cosmos')>(),
+  CosmosClient: class {
+    constructor() { throw new Error('Evals never connect to Cosmos DB. Use syntheticVault() from tests/evals/vault.ts.'); }
+  }
+}));
+// Fail closed: stop the whole eval file unless the block above is in effect.
+const { Database } = await import('../../src/db.js');
+let blocked = false;
+try { new Database({ endpoint: 'https://example-account.documents.azure.com:443/' }); }
+catch (error) { blocked = String(error).includes('Evals never connect'); if (!blocked) throw error; }
+if (!blocked) throw new Error('Cosmos DB access is not blocked in this eval run; refusing to run evals.');

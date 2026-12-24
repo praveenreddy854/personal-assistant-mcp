@@ -160,8 +160,9 @@ describe('agent in the loop', () => {
       const result = { passed: !failures.length, failures, steps: run?.steps ?? 0, tools: run?.calls.map(c => c.name) ?? [], final: run?.final ?? '', latency: elapsed(start) };
       attempts.push(result);
       console.log(`[agent] ${scenario.id} #${attempt} ${result.passed ? 'pass' : 'FAIL ' + failures.join('; ')} | tools: ${result.tools.join(', ') || '-'} | ${result.final.replace(/\s+/g, ' ').slice(0, 160)}`);
-      telemetry.event('eval.agent', { props: { scenario: scenario.id, kind: scenario.kind, attempt, passed: result.passed, failures, tools: result.tools },
-        metrics: { passed: result.passed ? 1 : 0, steps: result.steps, tool_calls: result.tools.length, latency_ms: result.latency },
+      // Failure text can quote provider errors and remembered values, so it is content.
+      telemetry.event('eval.agent', { props: { scenario: scenario.id, kind: scenario.kind, attempt, passed: result.passed, failures: telemetry.content ? failures : undefined, tools: result.tools },
+        metrics: { passed: result.passed ? 1 : 0, failed_checks: failures.length, steps: result.steps, tool_calls: result.tools.length, latency_ms: result.latency },
         // Tool outputs are JSON text; parse them in this telemetry-only copy so credential keys (pairing_code) are redacted.
         content: { user: scenario.user, transcript: run?.messages.map(m => m.type === 'function_call_output' ? { ...m, output: parsed(m.output) } : m), calls: run?.calls } });
     }
