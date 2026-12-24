@@ -1,5 +1,6 @@
 import { test,expect } from '@playwright/test';
 import { resolve } from 'node:path';
+import { FieldSchema } from '../../src/models.js';
 
 test('collects repeated medication rows, selection labels, explicit negatives and edits in Chromium',async({page})=>{
   await page.route('https://intake.example/**',route=>route.fulfill({contentType:'text/html',body:`
@@ -63,4 +64,43 @@ test('collects repeated medication rows, selection labels, explicit negatives an
     {field_key:inserted[0].field_key,value:null,removed:true}
   ]);
   expect(await snapshot()).toEqual(removed);
+});
+
+test('groups uniquely identified repeated rows, retires removed rows, bounds legends and withholds forgotten groups',async({page})=>{
+  await page.route('https://intake.example/**',route=>route.fulfill({contentType:'text/html',body:`
+    <form><label>Medication<input id="med-0" name="med" value="A"></label>
+    <label>Medication<input id="med-1" name="med" value="B"></label>
+    <fieldset><legend>${'Reaction '.repeat(80)}</legend>
+    <label><input type="radio" name="reaction" value="1" checked>Yes</label></fieldset></form>`}));
+  await page.goto('https://intake.example/');
+  await page.evaluate(()=>{
+    const w=window as any;
+    w.events=[];
+    w.chrome??={};
+    w.chrome.runtime={sendMessage:async(message:any)=>{
+      if(message.type==='capture:get-context')return {bindingId:'test',frameId:0};
+      w.events.push(...message.events);return {queued:true};
+    }};
+  });
+  await page.addScriptTag({path:resolve('extension/capture.js')});
+  const snapshot=()=>page.evaluate(async()=>{
+    const w=window as any;
+    await w.__personalMemorySnapshot();
+    const events=w.events;w.events=[];return events;
+  });
+  const fields=await snapshot();
+  expect(fields.map((f:any)=>f.value)).toEqual(['A','B','1']);
+  for(const field of fields)expect(()=>FieldSchema.parse(field)).not.toThrow();
+  expect(fields[0].field_key).not.toBe(fields[1].field_key);
+  expect(fields[0].field_group).toBe(fields[1].field_group);
+  await page.evaluate(()=>document.getElementById('med-1')!.closest('label')!.remove());
+  expect(await snapshot()).toMatchObject([{field_key:fields[1].field_key,value:null,removed:true}]);
+  // A remounted or edited row in a forgotten group may be the forgotten answer.
+  await page.evaluate(group=>{
+    (window as any).__personalMemoryForgetFields('test',[],[group]);
+    const row=document.getElementById('med-0')!.closest('label')!,copy=row.cloneNode(true) as HTMLElement;
+    copy.querySelector('input')!.id='med-1';copy.querySelector('input')!.value='Forgotten';
+    row.after(copy);row.querySelector('input')!.value='A2';
+  },fields[0].field_group);
+  expect(await snapshot()).toEqual([]);
 });

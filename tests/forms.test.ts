@@ -103,6 +103,40 @@ it('removes the whole coded answer while preserving unrelated evidence in a shar
   expect(await rows(f,'form_revisions')).toMatchObject([{value:'English'}]);
 });
 
+it('forgets every claim whose only support was the redacted form answer',async()=>{
+  const session=await paired(),key=randomUUID();
+  const conditions=event('asthma, diabetes',1,'Conditions'),other={...event('English',2,'Language'),field_key:randomUUID()};
+  await f.forms.capture(session.capture_token,{events:[conditions,other]});
+  await f.forms.finalize(f.actor,session.session_id,context,key);
+  await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+  f.ai.extractions.push(extraction(f.vault,[
+    {predicate:'condition',value:'asthma',quote:'asthma, diabetes',value_quote:'asthma'},
+    {predicate:'condition',value:'diabetes',quote:'asthma, diabetes',value_quote:'diabetes'},
+    {predicate:'language',value:'English',quote:'English',value_quote:'English'}
+  ]));
+  const saved=await f.forms.finalize(f.actor,session.session_id,context,key) as any;
+  const proposal=await f.memory.proposeForget(f.actor,[saved.claim_ids[0]],'Forget asthma') as any;
+  expect(proposal.preview.claims.map((c:any)=>c.value).sort()).toEqual(['asthma','diabetes']);
+  await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget asthma');
+  expect((await rows(f,'claims')).map(c=>c.value)).toEqual(['English']);
+  expect(await rows(f,'claim_evidence')).toMatchObject([{quote:'English'}]);
+  expect((await rows(f,'sources'))[0].text).not.toMatch(/asthma|diabetes/);
+});
+it('rejects every new key of a forgotten repeated-field group, but still accepts removals',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'medication',value:'Aspirin',quote:'Aspirin',value_quote:'Aspirin'}]));
+  const saved=await f.memory.remember(f.actor,'Aspirin',context,randomUUID()) as any;
+  const session=await paired(),group='a'.repeat(64);
+  const row=(value:unknown,sequence:number)=>({...event(value,sequence,'Medication'),field_key:randomUUID(),field_group:group});
+  await f.forms.capture(session.capture_token,{events:[row('Aspirin',1),row('Ibuprofen',2)]});
+  const pending=await f.memory.proposeForget(f.actor,saved.claim_ids,'Forget medication');
+  await f.memory.decide(f.actor,pending.proposal_id,'approve','Forget medication');
+  expect((await f.forms.status(session.capture_token)).forgotten_field_groups).toEqual([group]);
+  // A remounted or reordered row cannot be told apart from the forgotten one.
+  await expect(f.forms.capture(session.capture_token,{events:[row('Aspirin',3)]})).rejects.toMatchObject({code:'forgotten_field'});
+  expect((await f.forms.capture(session.capture_token,{events:[{...row(null,4),removed:true}]})).accepted).toBe(1);
+  expect((await f.forms.get(f.actor,session.session_id)).fields).toEqual([]);
+});
+
 it('supports re-pairing an unfinished form and revokes the previous capture token',async()=>{
   const session=await paired(),again=await f.forms.pairAgain(f.actor,session.session_id);
   const pair=await f.forms.pair(again.pairing_code,'https://forms.example');

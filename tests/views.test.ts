@@ -108,6 +108,18 @@ it('falls back for interpretation, as-of questions and ambiguous matches, and fa
   }
 });
 
+it('never accepts evidence that consists only of redactions as fast support',async()=>{
+  const {remember,lookup,memory,docs}=fixture();
+  await remember('amber');
+  for(const value of docs.values())if(value.kind==='claim_evidence')Object.assign(value.data,{quote:'[forgotten]',value_quote:'[forgotten]'});
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({answer:'semantic'} as any);
+  expect((await lookup()).answer).toBe('semantic');
+  for(const mode of ['fast','keywords']){
+    await expect(lookup('color',2,{mode})).rejects.toMatchObject({code:'store_integrity'});
+  }
+  expect(slow).toHaveBeenCalledTimes(1);
+});
+
 it('defers questions about a different or unrecognized subject to semantic recall',async()=>{
   const {actor,self,ai,memory,lookup}=fixture();
   ai.extractions.push(extraction(self,[{predicate:'preferred_assistant_name',value:'Dot',quote:'Dot',value_quote:'Dot'}]));

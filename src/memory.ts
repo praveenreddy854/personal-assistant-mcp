@@ -27,6 +27,9 @@ function searchStage(method:string,start:number,question:string,hits:{claim:any;
     metrics:{duration_ms:elapsed(start),candidates:hits.length,...metrics},
     content:{question,candidates:top.map((h,rank)=>({rank:rank+1,id:h.claim.id,score:h.score,subject_id:h.claim.subject_id,predicate:h.claim.predicate,value:h.claim.value,qualifiers:h.claim.qualifiers,status:h.claim.status}))}});
 }
+/** A redacted quote or value is no longer evidence. */
+const evident=(e:any)=>e.relation==='supports'&&[e.quote,e.value_quote??e.quote].every(q=>typeof q==='string'&&q.replaceAll('[forgotten]','').trim());
+const forgetHash=(fields:unknown,claims:any[])=>hash([fields,claims.map(c=>c.id).sort()]);
 
 export class MemoryService {
   constructor(public db:Database,public ai:MemoryAI,public embeddingVersion:string){}
@@ -235,11 +238,10 @@ export class MemoryService {
       const selected=await tx.find('claims',{where:{id:claimIds}});
       requireThat(selected.length===unique(claimIds).length,'not_found','One or more claims do not exist in this vault.',404);
       const lineages=unique(selected.map(c=>c.lineage_id));
-      const all=await tx.find('claims',{where:{lineage_id:lineages}});
-      const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:all.map(c=>c.id)}}));
-      const fields=await this.forgetFields(tx,all,evidence);
-      return this.proposal(tx,actor,'forget',{lineages,field_scope:hash(fields)},{action:'forget',includes_corrected_versions:true,
-        fields_including_revisions:fields,claims:all.map(c=>({id:c.id,subject_id:c.subject_id,predicate:c.predicate,value:c.value,object_id:c.object_id,status:c.status,lineage_id:c.lineage_id})),reason},
+      const {targets,fields}=await this.forgetScope(tx,await tx.find('claims',{where:{lineage_id:lineages}}));
+      return this.proposal(tx,actor,'forget',{lineages,field_scope:forgetHash(fields,targets)},{action:'forget',includes_corrected_versions:true,
+        fields_including_revisions:fields,claims:targets.map(c=>({id:c.id,subject_id:c.subject_id,predicate:c.predicate,value:c.value,object_id:c.object_id,status:c.status,lineage_id:c.lineage_id,
+          ...(lineages.includes(c.lineage_id)?{}:{loses_only_support:true})})),reason},
         'Show the exact scope. A fully scoped direct forget instruction counts as approval; otherwise ask. Relay the user decision with decide_change.');
     });
   }
@@ -268,7 +270,8 @@ export class MemoryService {
     for(const field of [...new Map(fields.map(f=>[fieldId(f.session_id,f.field_key),f])).values()]){
       const id=fieldId(field.session_id,field.field_key);
       for(const revision of await tx.find('form_revisions',{where:field}))await tx.remove('form_revisions',revision.id);
-      await tx.remove('form_fields',id);await tx.put('field_tombstones',id,field);
+      const group=(await tx.get('form_fields',id))?.field_group;
+      await tx.remove('form_fields',id);await tx.put('field_tombstones',id,{...field,...(group?{field_group:group}:{})});
       const session=await tx.get('form_sessions',field.session_id);if(session)await tx.set('form_sessions',session.id,{revision:session.revision+1,checkpoint_revision:null});
     }
   }
@@ -310,43 +313,40 @@ export class MemoryService {
     }
     return fields.sort((a,b)=>a.session_id.localeCompare(b.session_id)||a.field_key.localeCompare(b.field_key));
   }
+  // Redacting a target's answer can erase another claim's only support, such as a
+  // second condition in the same form answer. Forget it too, so the preview is exact.
+  private async forgetScope(tx:Tx,targets:any[]){
+    for(;;){
+      const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:targets.map(c=>c.id)}}));
+      const ids=new Set(targets.map(c=>c.id)),sourceIds=unique(evidence.map(e=>e.source_id as string));
+      const literals=unique(evidence.map(e=>e.value_quote as string).filter(Boolean));
+      const spans=new Map(sourceIds.map(id=>[id,forgetSpans(evidence.filter(e=>e.source_id===id),literals)]));
+      const others=sourceIds.length?(await tx.find('claim_evidence',{where:{source_id:sourceIds,relation:'supports'}})).filter(e=>!ids.has(e.claim_id)):[];
+      const erased=new Set(others.filter(e=>!evident({...e,value_quote:redact(e.value_quote??'',spans.get(e.source_id)!.map(s=>({start:s.start-e.value_start,end:s.end-e.value_start})))})).map(e=>e.id));
+      const candidates=unique(others.filter(e=>erased.has(e.id)).map(e=>e.claim_id as string));
+      const supports=candidates.length?await tx.find('claim_evidence',{where:{claim_id:candidates,relation:'supports'}}):[];
+      const dependent=candidates.filter(id=>supports.filter(e=>e.claim_id===id).every(e=>erased.has(e.id)));
+      if(!dependent.length)return {targets,evidence,fields:await this.forgetFields(tx,targets,evidence)};
+      targets=[...targets,...await tx.find('claims',{where:{id:dependent}})];
+    }
+  }
   async applyForget(tx:Tx,payload:{lineages:string[]},approvedScope?:string){
-    const targets=await tx.find('claims',{where:{lineage_id:payload.lineages}});
-    requireThat(targets.length,'not_found','The selected memories no longer exist.',404);
-    const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:targets.map(c=>c.id)}}));
+    const selected=await tx.find('claims',{where:{lineage_id:payload.lineages}});
+    requireThat(selected.length,'not_found','The selected memories no longer exist.',404);
+    const {targets,evidence,fields:scope}=await this.forgetScope(tx,selected);
     const labels=await tx.find('entities',{where:{id:unique(targets.map(t=>t.subject_id))}});
     const forgottenLabels=labels.flatMap(entity=>targets.filter(t=>t.subject_id===entity.id&&typeof t.value==='string'&&[entity.name,...entity.aliases].includes(t.value)).map(t=>({id:entity.id,value:t.value as string})));
     const labelClaims=forgottenLabels.length?await tx.find('claims',{or:[{subject_id:forgottenLabels.map(label=>label.id)},{object_id:forgottenLabels.map(label=>label.id)}]}):[];
     const labelEvidence=labelClaims.length?await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:labelClaims.map(c=>c.id)}})):[];
-    const scope=await this.forgetFields(tx,targets,evidence);
     // Only administrative receipt replay runs without an interactive approval.
-    requireThat(approvedScope===undefined||approvedScope===hash(scope),'stale_proposal','The affected form fields changed. Review a new forget proposal.',409);
+    requireThat(approvedScope===undefined||approvedScope===forgetHash(scope,targets),'stale_proposal','The affected form fields changed. Review a new forget proposal.',409);
     const fields=scope.map(({session_id,field_key})=>({session_id,field_key}));
     const sourceIds=unique([...evidence,...labelEvidence].map(e=>e.source_id as string));
     const removedIds=new Set(targets.map(c=>c.id));
     for(const sourceId of sourceIds){
       const rows=evidence.filter(e=>e.source_id===sourceId),labelRows=labelEvidence.filter(e=>e.source_id===sourceId);
       const original=(rows[0]??labelRows[0]).text as string;
-      const spans=rows.map(e=>({start:e.value_start as number,end:e.value_start+(e.value_quote as string).length}));
-      // A form field is serialized on one line after its opaque key. Locate
-      // that span in the current text so earlier redactions cannot shift it.
-      // A quoted display label and the underlying code must disappear together.
-      for(const row of rows){
-        if(!row.form_session_id)continue;
-        for(const key of row.field_keys??[]){
-          const marker=' ['+key+']: ';
-          const index=original.indexOf(marker);
-          requireThat(index>=0,'store_integrity','Cannot locate the linked form answer for deletion.',503);
-          const start=index+marker.length;
-          const newline=original.indexOf('\n',start);
-          const end=newline<0?original.length:newline;
-          requireThat(original.indexOf(marker,start)<0,'store_integrity','Ambiguous form answer marker.',503);
-          spans.push({start,end});
-        }
-      }
-      for(const literal of unique(evidence.map(e=>e.value_quote as string).filter(Boolean)))for(const row of rows){
-        let offset=row.quote.indexOf(literal);while(offset>=0){spans.push({start:row.quote_start+offset,end:row.quote_start+offset+literal.length});offset=row.quote.indexOf(literal,offset+literal.length);}
-      }
+      const spans=forgetSpans(rows,unique(evidence.map(e=>e.value_quote as string).filter(Boolean)));
       for(const label of forgottenLabels)for(const row of labelRows){
         let offset=row.quote.indexOf(label.value);while(offset>=0){spans.push({start:row.quote_start+offset,end:row.quote_start+offset+label.value.length});offset=row.quote.indexOf(label.value,offset+label.value.length);}
       }
@@ -426,9 +426,10 @@ export class MemoryService {
         tx.find('claim_evidence',{where:{claim_id:ids}}),
         tx.find('entities',{where:{id:unique(claims.flatMap(c=>[c.subject_id,c.object_id]).filter(Boolean))}})
       ]):[[],[]];
-      const evidence=(await this.hydrateEvidence(tx,items)).map(({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id})=>
+      const hydrated=await this.hydrateEvidence(tx,items);
+      const evidence=hydrated.map(({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id})=>
         ({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id}));
-      const supported=new Set(evidence.filter(e=>e.relation==='supports'&&e.quote?.trim()).map(e=>e.claim_id));
+      const supported=new Set(hydrated.filter(evident).map(e=>e.claim_id));
       requireThat(ids.every(id=>supported.has(id)),'store_integrity','A matching claim lacks supporting source evidence.',503);
       return {mode:'keywords',subject_id,claims,evidence,truncated:matches.length>limit,
         entities:markSelf(tx,entities).map(({id,name,kind,is_self})=>({id,name,kind,is_self})),
@@ -489,7 +490,7 @@ export class MemoryService {
       const entities=markSelf(tx,people).map(({id,name,kind,is_self})=>({id,name,kind,is_self:Boolean(is_self)}));
       const evidence=sources.map(({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id})=>
         ({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id}));
-      if(!claims.every(c=>evidence.some(e=>e.claim_id===c.id&&e.relation==='supports'&&e.quote?.trim()))){miss='missing_evidence';return;}
+      if(!claims.every(c=>sources.some(e=>e.claim_id===c.id&&evident(e)))){miss='missing_evidence';return;}
       const conflicts:string[]=[];
       const lines=claims.map(c=>summaries.get(c.id)??describe(c,entities.find(e=>e.id===c.object_id)?.name));
       // Values conflict when they share a predicate and qualifiers and their validity periods
@@ -563,6 +564,31 @@ export class MemoryService {
       {missing_information:answer.missing_information.length>0,as_of:options.as_of??localDate(options.timezone)},{records:records.claims.length,conflicts:answer.conflicts.length});
     return {...answer,level,claims:claims.map(({search_text,...c})=>c),evidence:records.evidence.filter(e=>used.has(e.claim_id)),entities:records.entities.filter(e=>entities.has(e.id)),truncated:records.truncated};
   }
+}
+// Spans one forget removes from a source: each cited value, every repeat of a
+// forgotten value inside the targets' quotes, and each complete linked form answer.
+function forgetSpans(rows:any[],literals:string[]){
+  const spans=rows.map(e=>({start:e.value_start as number,end:e.value_start+(e.value_quote as string).length}));
+  // A form field is serialized on one line after its opaque key. Locate
+  // that span in the current text so earlier redactions cannot shift it.
+  // A quoted display label and the underlying code must disappear together.
+  for(const row of rows){
+    if(!row.form_session_id)continue;
+    for(const key of row.field_keys??[]){
+      const marker=' ['+key+']: ',original=row.text as string;
+      const index=original.indexOf(marker);
+      requireThat(index>=0,'store_integrity','Cannot locate the linked form answer for deletion.',503);
+      const start=index+marker.length;
+      const newline=original.indexOf('\n',start);
+      const end=newline<0?original.length:newline;
+      requireThat(original.indexOf(marker,start)<0,'store_integrity','Ambiguous form answer marker.',503);
+      spans.push({start,end});
+    }
+  }
+  for(const literal of literals)for(const row of rows){
+    let offset=row.quote.indexOf(literal);while(offset>=0){spans.push({start:row.quote_start+offset,end:row.quote_start+offset+literal.length});offset=row.quote.indexOf(literal,offset+literal.length);}
+  }
+  return spans;
 }
 export function redact(text: string,spans: {start:number;end:number}[]) {
   const ordered=spans.map(s=>({start:Math.max(0,s.start),end:Math.min(text.length,s.end)})).filter(s=>s.end>s.start).sort((a,b)=>a.start-b.start);

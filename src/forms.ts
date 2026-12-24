@@ -51,10 +51,13 @@ export class FormService {
   }
   private async writeEvents(tx:Tx,session:any,events:Field[]) {
     let revision=session.revision as number,accepted=0;
+    // Repeated rows can't be told apart after a remount or reload, so forgetting
+    // one blocks new answers for its whole group. A removal reveals no answer.
+    const groups=new Set((await tx.find('field_tombstones',{where:{session_id:session.id}})).map(row=>row.field_group).filter(Boolean));
     for(const event of events){
       requireThat(!event.removed||(event.value===null&&event.display===undefined),'invalid_input','A removed control must have no answer.');
       const id=fieldId(session.id,event.field_key);
-      requireThat(!await tx.get('field_tombstones',id),'forgotten_field','This field was forgotten. Old capture events cannot restore it; begin a new session for an explicit reintroduction.',409);
+      requireThat(!await tx.get('field_tombstones',id)&&(event.removed||!groups.has(event.field_group)),'forgotten_field','This field was forgotten. Old capture events cannot restore it; begin a new session for an explicit reintroduction.',409);
       const replay=await tx.get('form_revisions',event.event_id);
       if(replay){
         requireThat(replay.session_id===session.id&&replay.field_key===event.field_key&&replay.device_id===event.device_id&&replay.sequence===event.sequence&&JSON.stringify(replay.value)===JSON.stringify(event.value)&&replay.display===event.display&&Boolean(replay.removed)===Boolean(event.removed),'event_conflict','A capture event ID was reused for different data.',409);continue;
@@ -64,7 +67,7 @@ export class FormService {
       // Every accepted event creates a deletable revision, even for an unchanged value.
       // Exact retries returned above do not invalidate a reviewed scope.
       revision++;
-      await tx.put('form_fields',id,{session_id:session.id,field_key:event.field_key,label:event.label,leaf_label:event.leaf_label,removed:Boolean(event.removed),value:event.value,display:event.display,input_type:event.input_type,page_path:event.page_path,origin:event.origin,clocks:{...old?.clocks,[event.device_id]:event.sequence},revision,observed_at:event.observed_at});
+      await tx.put('form_fields',id,{session_id:session.id,field_key:event.field_key,field_group:event.field_group,label:event.label,leaf_label:event.leaf_label,removed:Boolean(event.removed),value:event.value,display:event.display,input_type:event.input_type,page_path:event.page_path,origin:event.origin,clocks:{...old?.clocks,[event.device_id]:event.sequence},revision,observed_at:event.observed_at});
       await tx.put('form_revisions',event.event_id,{session_id:session.id,field_key:event.field_key,event_id:event.event_id,device_id:event.device_id,sequence:event.sequence,removed:Boolean(event.removed),value:event.value,display:event.display,origin:event.origin,observed_at:event.observed_at});accepted++;
     }
     await tx.set('form_sessions',session.id,{revision,...(revision!==session.revision?{checkpoint_revision:null}:{})});
@@ -83,7 +86,11 @@ export class FormService {
     });
   }
   async status(token:string) {
-    return this.memory.db.withSessionSecret(token,false,async (tx,session)=>({session_id:session.id,revision:session.revision,snapshot_challenge:session.snapshot_challenge,forgotten_field_keys:(await tx.find('field_tombstones',{where:{session_id:session.id}})).map(row=>row.field_key)}));
+    return this.memory.db.withSessionSecret(token,false,async (tx,session)=>{
+      const tombstones=await tx.find('field_tombstones',{where:{session_id:session.id}});
+      return {session_id:session.id,revision:session.revision,snapshot_challenge:session.snapshot_challenge,forgotten_field_keys:tombstones.map(row=>row.field_key),
+        forgotten_field_groups:[...new Set(tombstones.map(row=>row.field_group).filter(Boolean))]};
+    });
   }
   async checkpoint(token:string,challenge:string,pending:number) {
     requireThat(pending===0,'pending_capture','Flush every queued capture event before acknowledging the final snapshot.',409);
