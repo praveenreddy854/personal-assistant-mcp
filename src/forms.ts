@@ -56,13 +56,13 @@ export class FormService {
     const groups=new Set((await tx.find('field_tombstones',{where:{session_id:session.id}})).map(row=>row.field_group).filter(Boolean));
     for(const event of events){
       requireThat(!event.removed||(event.value===null&&event.display===undefined),'invalid_input','A removed control must have no answer.');
-      const id=fieldId(session.id,event.field_key);
-      requireThat(!await tx.get('field_tombstones',id)&&(event.removed||!groups.has(event.field_group)),'forgotten_field','This field was forgotten. Old capture events cannot restore it; begin a new session for an explicit reintroduction.',409);
+      const id=fieldId(session.id,event.field_key),old=await tx.get('form_fields',id);
+      // An update without a group still belongs to the group stored for its key.
+      requireThat(!await tx.get('field_tombstones',id)&&(event.removed||!(groups.has(event.field_group)||groups.has(old?.field_group))),'forgotten_field','This field was forgotten. Old capture events cannot restore it; begin a new session for an explicit reintroduction.',409);
       const replay=await tx.get('form_revisions',event.event_id);
       if(replay){
         requireThat(replay.session_id===session.id&&replay.field_key===event.field_key&&replay.device_id===event.device_id&&replay.sequence===event.sequence&&JSON.stringify(replay.value)===JSON.stringify(event.value)&&replay.display===event.display&&Boolean(replay.removed)===Boolean(event.removed),'event_conflict','A capture event ID was reused for different data.',409);continue;
       }
-      const old=await tx.get('form_fields',id);
       requireThat(!old||event.sequence>Number(old.clocks[event.device_id]??-1),'out_of_order','An older capture event cannot replace newer field data.',409);
       // Every accepted event creates a deletable revision, even for an unchanged value.
       // Exact retries returned above do not invalidate a reviewed scope.
