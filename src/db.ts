@@ -57,6 +57,8 @@ export class Tx {
   private cache=new Map<string,Row|null>();
   private existing=new Set<string>();
   readonly changes=new Map<string,OperationInput>();
+  /** Runs only after this transaction's changes are stored. */
+  readonly afterCommit:(()=>void)[]=[];
   constructor(private db:Database,readonly head:Head){this.vault=head.vault_id;this.revision=head.revision;}
   async get(kind:Kind,id:string):Promise<any|undefined>{
     const key=itemId(kind,id);if(this.cache.has(key))return structuredClone(this.cache.get(key)??undefined);
@@ -190,6 +192,7 @@ export class Database {
             {operationType:'Create',resourceBody:{id,vault_id:vault,kind:'journal',payload,action_count:actions.length}}]);
           await this.recover(vault);
         }
+        for(const callback of tx.afterCommit)callback();
         return result;
       }catch(error){if(error instanceof MemoryError&&error.code==='concurrent_change'&&attempt<3)continue;throw error;}
     }

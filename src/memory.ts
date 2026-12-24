@@ -37,7 +37,7 @@ function writeStage(stage:string,start:number,props:Record<string,unknown>,metri
 }
 /** Reported once the transaction that stored the plan has succeeded, so retries and rolled-back writes never count as saved. */
 const committed=(plan:Plan,start:number,via:'direct'|'approval')=>writeStage('commit',start,{source_kind:plan.source.kind,via},
-  {claims:unique(plan.claims.map(c=>c.id)).length,entities:plan.entities.length,superseded:plan.claims.filter(c=>c.change!=='add').reduce((sum,c)=>sum+c.targets.length,0)});
+  {claims:unique(plan.claims.map(c=>c.id)).length,entities:plan.entities.length,superseded:unique(plan.claims.filter(c=>c.change!=='add').flatMap(c=>c.targets.map(t=>t.id))).length});
 
 export class MemoryService {
   constructor(public db:Database,public ai:MemoryAI,public embeddingVersion:string){}
@@ -68,12 +68,14 @@ export class MemoryService {
   }
   async remember(actor:Actor,text:string,context:Context,key:string){return this.ingest(actor,{text,context,kind:'statement'},key);}
   async ingest(actor:Actor,source:SourceInput,key:string){
-    requireThat(source.text.trim()&&source.text.length<=100000,'invalid_source','Provide 1–100000 characters of source information.');
-    // In the shared family vault, bind the request UUID to the member so another member can't replay it.
-    const digest=hash(actor.issuer==='family-token'?{source,member:actor.subject}:source),cached=await this.reserve(actor,key,digest);if(cached)return cached;
     // One `result` event per write attempt (saved, approval_required, needs_clarification or failed) is the dashboard's denominator.
-    let step='extract',start=performance.now();const begun=start;
+    // A replayed request returns its stored result without counting as a new attempt.
+    let step='reserve',start=performance.now(),reserved=false;const begun=start;
     try{
+      requireThat(source.text.trim()&&source.text.length<=100000,'invalid_source','Provide 1–100000 characters of source information.');
+      // In the shared family vault, bind the request UUID to the member so another member can't replay it.
+      const digest=hash(actor.issuer==='family-token'?{source,member:actor.subject}:source),cached=await this.reserve(actor,key,digest);if(cached)return cached;
+      reserved=true;step='extract';start=performance.now();
       let snapshot=await this.snapshot(actor,source.text);
       const extraction=ExtractionSchema.parse(await this.ai.extract(source.text,source.context,snapshot));
       const changes=(change:string)=>extraction.claims.filter(c=>c.change===change).length;
@@ -128,7 +130,8 @@ export class MemoryService {
       return saved;
     }catch(error){
       writeStage('result',begun,{source_kind:source.kind,outcome:'failed',step,error_code:error instanceof MemoryError?error.code:'internal_error'});
-      await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);if(row&&!row.forgotten&&row.result?.status==='processing')await tx.set('operations',key,{lease_until:now()});}).catch(()=>{});throw error;
+      // Only release a lease this attempt took; another in-flight attempt keeps its own.
+      if(reserved)await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);if(row&&!row.forgotten&&row.result?.status==='processing')await tx.set('operations',key,{lease_until:now()});}).catch(()=>{});throw error;
     }
   }
   private async proposal(tx:Tx,actor:Actor,kind:string,payload:unknown,preview:unknown,instruction:string){

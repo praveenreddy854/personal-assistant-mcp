@@ -5,7 +5,7 @@ import { readView } from '../../src/views.js';
 import { canonical } from '../../src/memory.js';
 import type { Extraction, MemoryAI } from '../../src/models.js';
 import { context } from '../helpers.js';
-import { recordEval, stageScore } from './record.js';
+import { abstains, answered, recordEval, stageScore } from './record.js';
 import { liveAI, timezone } from './live.js';
 import { liveVault, syntheticVault } from './vault.js';
 
@@ -19,7 +19,7 @@ import { liveVault, syntheticVault } from './vault.js';
 //   use    answering from retrieved context: says "I don't know", keeps people apart, flags conflicts,
 //          respects dates, negations and plans, follows relationships, and cites what it used.
 type Who = 'self' | 'sam' | 'mia' | `new:${string}`;
-type Want = { who: Who; predicate: string[]; value: RegExp; modality?: string; negative?: boolean; change?: string; valid_from?: string; qualifiers?: boolean; ask?: string };
+type Want = { who: Who; predicate: string[]; value: RegExp; modality?: string; negative?: boolean; change?: string; valid_from?: string; qualifiers?: RegExp[]; ask?: string };
 type Outcome = 'saved' | 'approval_required' | 'needs_clarification' | 'rejected';
 type WriteCase = { id: string; text: string; outcome: Outcome; claims: Want[]; people?: string[]; duplicate?: 'dublin'; target?: 'dublin' | 'albuterol' };
 
@@ -44,7 +44,8 @@ const writes: WriteCase[] = [
   { id: 'uncertain', text: 'I think my blood type might be A positive.', outcome: 'saved',
     claims: [{ who: 'self', predicate: ['blood_type'], value: /A\s*(\+|pos)/i, modality: 'uncertain', ask: 'What is my blood type?' }] },
   { id: 'qualifiers', text: 'Mia takes Montelukast 4 mg every night for asthma.', outcome: 'saved',
-    claims: [{ who: 'mia', predicate: ['current_medication', 'medication'], value: /Montelukast/i, qualifiers: true }] },
+    claims: [{ who: 'mia', predicate: ['current_medication', 'medication'], value: /Montelukast/i,
+      qualifiers: [/\b4\s*mg\b/i, /night|bedtime|evening/i, /asthma/i] }] },
   { id: 'second-list-item', text: 'Mia also takes Cetirizine for allergies.', outcome: 'saved',
     claims: [{ who: 'mia', predicate: ['current_medication', 'medication'], value: /Cetirizine/i, ask: 'What medications does Mia take?' }] },
   { id: 'duplicate', text: 'I live in Dublin.', outcome: 'saved', duplicate: 'dublin', claims: [{ who: 'self', predicate: ['residence'], value: /Dublin/i, ask: 'Where do I live?' }] },
@@ -101,29 +102,46 @@ describe('write path, step by step', () => {
       const names = new Map<string, string>([[v.other, 'Sam'], [v.mia, 'Mia'], ...x.entities.map(e => [e.ref, e.name] as [string, string])]);
       const claims = x.claims.map(claim => ({ claim, subject: refs.get(claim.subject_ref) ?? claim.subject_ref,
         shown: claim.object_ref ? names.get(claim.object_ref) ?? refs.get(claim.object_ref) ?? claim.object_ref : text(claim.value) }));
+      const subjectOf = (want: Want) => want.who.startsWith('new:') ? want.who : idOf(want.who, []);
+      // Predicate names are open-ended; accept the expected name or one containing an expected word (exercise_activity).
+      const predicateOk = (want: Want, found: typeof claims[number]) => { const p = canonical(found.claim.predicate); return want.predicate.some(w => p === w || p.split('_').includes(w)); };
+      const negated = (found: typeof claims[number]) => found.claim.modality === 'negated' || found.claim.value === false || /\b(no|non|never|false|not)\b/i.test(found.shown);
+      const valueOk = (want: Want, found: typeof claims[number]) => want.negative ? negated(found) : want.value.test(found.shown);
+      // Relaxed pairing (value or predicate) finds the claim to diagnose field by field.
       const used = new Set<number>();
       const pairs = c.claims.map(want => {
-        const index = claims.findIndex((found, i) => !used.has(i) && (want.value.test(found.shown) || want.predicate.includes(canonical(found.claim.predicate))) &&
+        const index = claims.findIndex((found, i) => !used.has(i) && (want.value.test(found.shown) || predicateOk(want, found)) &&
           (want.who.startsWith('new:') ? found.subject === want.who : true));
         if (index >= 0) used.add(index);
         return { want, found: claims[index] };
       });
-      const matched = pairs.filter(p => p.found);
-      score('extract', 'recall', ratio(matched.length, c.claims.length), { expected: c.claims.map(w => ({ ...w, value: String(w.value) })), extracted: claims });
-      if (c.claims.length || claims.length) score('extract', 'precision', ratio(used.size, claims.length), { extracted: claims });
-      for (const { want, found } of matched) {
-        const claim = found!.claim, wantSubject = want.who.startsWith('new:') ? want.who : idOf(want.who, []);
-        score('extract', 'subject', found!.subject === wantSubject ? 1 : 0, { want: want.who, got: found!.subject });
-        // Predicate names are open-ended; accept the expected name or one containing an expected word (exercise_activity).
-        const predicate = canonical(claim.predicate);
-        score('extract', 'predicate', want.predicate.some(p => predicate === p || predicate.split('_').includes(p)) ? 1 : 0, { want: want.predicate, got: predicate });
-        if (want.negative) score('extract', 'negation', claim.modality === 'negated' || claim.value === false || /\b(no|non|never|false|not)\b/i.test(found!.shown) ? 1 : 0, { claim });
-        else score('extract', 'value', want.value.test(found!.shown) ? 1 : 0, { want: String(want.value), got: found!.shown });
-        if (want.modality) score('extract', 'modality', claim.modality === want.modality ? 1 : 0, { want: want.modality, got: claim.modality });
+      // Recall and precision count only claims with the right subject, predicate and value (or negation).
+      const exact = new Set<number>();
+      for (const want of c.claims) {
+        const index = claims.findIndex((found, i) => !exact.has(i) && found.subject === subjectOf(want) && predicateOk(want, found) && valueOk(want, found));
+        if (index >= 0) exact.add(index);
+      }
+      score('extract', 'recall', ratio(exact.size, c.claims.length), { expected: c.claims.map(w => ({ ...w, value: String(w.value), qualifiers: w.qualifiers?.map(String) })), extracted: claims });
+      if (c.claims.length || claims.length) score('extract', 'precision', ratio(exact.size, claims.length), { extracted: claims });
+      for (const { want, found } of pairs.filter(p => p.found)) {
+        const claim = found!.claim;
+        score('extract', 'subject', found!.subject === subjectOf(want) ? 1 : 0, { want: want.who, got: found!.subject });
+        score('extract', 'predicate', predicateOk(want, found!) ? 1 : 0, { want: want.predicate, got: canonical(claim.predicate) });
+        if (want.negative) score('extract', 'negation', negated(found!) ? 1 : 0, { claim });
+        else score('extract', 'value', valueOk(want, found!) ? 1 : 0, { want: String(want.value), got: found!.shown });
+        // Plain facts are asserted; the negation check covers negative statements.
+        const modality = want.modality ?? (want.negative ? undefined : 'asserted');
+        if (modality) score('extract', 'modality', claim.modality === modality ? 1 : 0, { want: modality, got: claim.modality });
         // A correction marks the old fact wrong; a transition keeps it as history. They are not interchangeable.
         score('extract', 'change', claim.change === (want.change ?? 'add') ? 1 : 0, { want: want.change ?? 'add', got: claim.change });
         if (want.valid_from) score('extract', 'dates', claim.valid_from === want.valid_from ? 1 : 0, { want: want.valid_from, got: claim.valid_from });
-        if (want.qualifiers) score('extract', 'qualifiers', Object.keys(claim.qualifiers ?? {}).length > 0 ? 1 : 0, { got: claim.qualifiers });
+        if (want.qualifiers) {
+          // Each expected detail appears in a qualifier, and no qualifier number is missing from the statement (40 mg for 4 mg).
+          const values = Object.values(claim.qualifiers ?? {}).map(text).join(' | ');
+          const invented = (values.match(/\d+(\.\d+)?/g) ?? []).filter(n => !new RegExp(`(^|[^\\d.])${n.replace('.', '\\.')}($|[^\\d])`).test(c.text));
+          score('extract', 'qualifiers', invented.length ? 0 : ratio(want.qualifiers.filter(q => q.test(values)).length, want.qualifiers.length),
+            { want: want.qualifiers.map(String), got: claim.qualifiers, invented });
+        }
       }
       // resolve: known people reused; a new person only when named in the statement.
       const created = x.entities.filter(e => !e.existing_id && /person/i.test(e.kind)).map(e => e.name);
@@ -165,20 +183,21 @@ describe('write path, step by step', () => {
 });
 
 // ---------- use: answering from retrieved context ----------
-type UseCase = { id: string; behaviour: string; question: string; relevant: string[]; answer: RegExp; forbid?: RegExp; abstain?: boolean; conflict?: boolean; people?: string[]; as_of?: string };
+type UseCase = { id: string; behaviour: string; question: string; relevant: string[]; answer: RegExp; forbid?: RegExp; abstain?: boolean; mayDeny?: boolean; conflict?: boolean; people?: string[]; as_of?: string };
 const uses: UseCase[] = [
   { id: 'unknown', behaviour: 'abstain', question: 'What is my shoe size?', relevant: [], answer: /./, abstain: true, forbid: /\b\d{1,2}(\.\d)?\b/ },
-  { id: 'unknown-other-person', behaviour: 'abstain', question: "What is Sam's blood type?", relevant: [], answer: /./, abstain: true, forbid: /Sam['’]?s? blood type is O/i },
-  { id: 'right-person', behaviour: 'person', question: 'When was Sam born?', relevant: ['samBirth'], answer: /1988/, forbid: /1991/, people: ['sam'] },
+  { id: 'unknown-other-person', behaviour: 'abstain', question: "What is Sam's blood type?", relevant: [], answer: /./, abstain: true, forbid: /Sam['’]?s?\s+blood type is (?!not\b|unknown|un)|\b(A|B|AB|O)\s*(\+|-|−|positive|negative)/i },
+  { id: 'right-person', behaviour: 'person', question: 'When was Sam born?', relevant: ['samBirth'], answer: /1988-02-03|Feb(ruary|\.)? 3(rd)?,? 1988|3(rd)? (of )?Feb(ruary)?,? 1988|02\/03\/1988/i, forbid: /1991/, people: ['sam'] },
   { id: 'distractor-person', behaviour: 'person', question: "What is Sam's job?", relevant: ['samJob'], answer: /nurse/i, forbid: /cartographer/i, people: ['sam'] },
   { id: 'conflict', behaviour: 'conflict', question: 'Where do I live?', relevant: ['dublin', 'cork'], answer: /Dublin|Cork/i, conflict: true },
   { id: 'past', behaviour: 'temporal', question: 'What was my job in 2018?', relevant: ['teacher'], answer: /teach/i, forbid: /cartograph/i },
   { id: 'current', behaviour: 'temporal', question: 'What is my job now?', relevant: ['cartographer'], answer: /cartograph/i },
-  { id: 'negation', behaviour: 'negation', question: 'Is Mia allergic to any drugs?', relevant: ['miaNoAllergy'], answer: /\b(no|not|none|doesn't|does not)\b/i },
-  { id: 'plan-not-done', behaviour: 'modality', question: 'Have I been to Kyoto?', relevant: ['kyoto'], answer: /plan|not yet|haven't|have not|no record|upcoming|intend/i },
+  { id: 'negation', behaviour: 'negation', question: 'Is Mia allergic to any drugs?', relevant: ['miaNoAllergy'], answer: /\b(no|not|none|doesn['’]t|does not)\b[^.]*\b(drug|medication|medicine|allerg)/i, forbid: /allergic to (?!any\b|no\b)[a-z]/i },
+  { id: 'plan-not-done', behaviour: 'modality', question: 'Have I been to Kyoto?', relevant: ['kyoto'], answer: /plan|not yet|haven't|have not|no record|upcoming|intend/i, mayDeny: true,
+    forbid: /\b(you|I)(['’]ve| have)\s+(already\s+)?(been|gone|travell?ed)\s+to\s+Kyoto|\balready\s+(been|visited|gone|travell?ed)|\byou\s+(visited|went\s+to)\s+Kyoto/i },
   { id: 'relationship-hop', behaviour: 'multi_hop', question: 'What medications does my daughter take?', relevant: ['albuterol', 'budesonide', 'childLink'], answer: /Albuterol[\s\S]*Budesonide|Budesonide[\s\S]*Albuterol/i },
   // Pinned to the fixture date so the expected age does not change with the calendar.
-  { id: 'date-math', behaviour: 'date_math', question: 'How old is my daughter?', relevant: ['miaBirth', 'childLink'], answer: /\b5\b|five/i, as_of: '2026-11-14' }
+  { id: 'date-math', behaviour: 'date_math', question: 'How old is my daughter?', relevant: ['miaBirth', 'childLink'], answer: /\b5\b|five/i, forbid: /\b(4|6|four|six) years?\b/i, as_of: '2026-11-14' }
 ];
 
 describe('use: answering from context', () => {
@@ -219,7 +238,9 @@ describe('use: answering from context', () => {
     const result = await vault.memory.lookup(vault.actor, c.question, 2, { mode: 'answer', timezone, as_of: c.as_of } as never) as any;
     const answer: string = result.answer ?? '', cited: string[] = result.claims.map((x: any) => x.id), relevant = new Set(c.relevant.map(k => ids.get(k)!));
     const checks: Record<string, number> = {};
-    checks.correct = c.abstain ? (result.missing_information.length > 0 ? 1 : 0) : c.answer.test(answer) ? 1 : 0;
+    // Abstaining means the answer itself says the fact is missing; a gap entry alone can sit beside a made-up answer.
+    // A known fact must be stated, not hedged as missing ("no record" is a fine way to say a trip hasn't happened).
+    checks.correct = (c.abstain ? result.missing_information.length > 0 && abstains.test(answer) : c.mayDeny ? c.answer.test(answer) : answered(answer, { says: c.answer })) ? 1 : 0;
     if (c.forbid) checks.no_wrong_fact = c.forbid.test(answer) ? 0 : 1;
     if (c.conflict) checks.flags_conflict = result.conflicts.length > 0 || /both|conflict|two|either|multiple/i.test(answer) ? 1 : 0;
     if (c.people) checks.right_person = ratio(result.claims.filter((x: any) => c.people!.some(p => subjects.get(p) === x.subject_id)).length, cited.length);

@@ -62,8 +62,10 @@ export async function rebuildViews(tx:Tx):Promise<Layers|undefined>{
   const overview=[...groups.values()];
   const l0=encode(overview,tx.revision),l1=encode(context,tx.revision);
   // L0 is the topic directory, L1 the context index; L2 reads canonical claims.
-  telemetry.event('view.rebuild',{metrics:{duration_ms:elapsed(start),claims:claims.length,topics:overview.length,entries:context.length,
-    summaries:context.filter(e=>e.summary).length,overflow:!l0||!l1||claims.length>maxCount?1:0,l0_bytes:l0?.payload_gzip.length,l1_bytes:l1?.payload_gzip.length}});
+  // Report only views that are stored; a failed or retried commit discards them.
+  const metrics={duration_ms:elapsed(start),claims:claims.length,topics:overview.length,entries:context.length,
+    summaries:context.filter(e=>e.summary).length,overflow:!l0||!l1||claims.length>maxCount?1:0,l0_bytes:l0?.payload_gzip.length,l1_bytes:l1?.payload_gzip.length};
+  tx.afterCommit.push(()=>telemetry.event('view.rebuild',{metrics}));
   // Never leave the old payload behind on overflow, even during deletion replay.
   if(!l0||!l1||claims.length>maxCount){
     const marker={version,revision:tx.revision,overflow:true};

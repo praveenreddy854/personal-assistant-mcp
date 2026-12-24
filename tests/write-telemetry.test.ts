@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { telemetry, type TelemetryItem } from '../src/telemetry.js';
 import { MemoryError } from '../src/errors.js';
-import { context } from './helpers.js';
+import { context, extraction } from './helpers.js';
 import { syntheticVault } from './evals/vault.js';
 
 let items: TelemetryItem[] = [], stop = () => {};
@@ -37,6 +37,29 @@ describe('write-path telemetry', () => {
     listen();
     await vault.memory.decide(vault.actor, result.proposal_id, 'approve', 'Correction: I live in Cork.');
     expect(items.filter(i => i.name === 'write.stage')).toEqual([expect.objectContaining({ properties: expect.objectContaining({ stage: 'commit', via: 'approval' }), measurements: expect.objectContaining({ claims: 1, superseded: 1 }) })]);
+  });
+
+  it('counts a target superseded by duplicate corrections once', async () => {
+    const vault = await syntheticVault();
+    const old = await vault.fact('I live in Dublin.', 'residence', 'Dublin');
+    const cork = { quote: 'I live in Cork.', predicate: 'residence', value: 'Cork', value_quote: 'Cork', change: 'correction' as const, replaces: [old.id] };
+    const result = await vault.write('Correction: I live in Cork. I live in Cork.', cork, cork);
+    listen();
+    await vault.memory.decide(vault.actor, result.proposal_id, 'approve', 'Correction: I live in Cork.');
+    expect(items.find(i => i.properties.stage === 'commit')!.measurements).toMatchObject({ claims: 1, superseded: 1 });
+  });
+
+  it('reports a rejected request key as a failed attempt and a replay as none', async () => {
+    const vault = await syntheticVault();
+    listen();
+    await expect(vault.memory.remember(vault.actor, 'I live in Dublin.', context, 'not-a-uuid')).rejects.toMatchObject({ code: 'invalid_request_key' });
+    expect(items.filter(i => i.name === 'write.stage').map(i => i.properties)).toEqual([expect.objectContaining({ stage: 'result', outcome: 'failed', step: 'reserve', error_code: 'invalid_request_key' })]);
+    const key = randomUUID();
+    vault.ai.extractions.push(extraction(vault.self, [{ quote: 'I live in Dublin.', predicate: 'residence', value: 'Dublin', value_quote: 'Dublin' }]));
+    await vault.memory.remember(vault.actor, 'I live in Dublin.', context, key);
+    listen();
+    expect((await vault.memory.remember(vault.actor, 'I live in Dublin.', context, key)).status).toBe('saved');
+    expect(steps()).toEqual([]);
   });
 
   it('does not report a commit when the storing transaction fails', async () => {

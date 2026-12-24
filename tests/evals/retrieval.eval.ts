@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { telemetry, type TelemetryItem } from '../../src/telemetry.js';
-import { recordEval, stageScore } from './record.js';
+import { answered, recordEval, stageScore, type Expected } from './record.js';
 import { liveAI, timezone } from './live.js';
 import { liveVault } from './vault.js';
 
@@ -41,37 +41,47 @@ const facts: Fact[] = [
   { key: 'pediatrician', who: 'mia', quote: "Mia's pediatrician is Dr. Chen.", predicate: 'pediatrician', value: 'Dr. Chen', domain: 'health' },
   { key: 'miaNoAllergy', who: 'mia', quote: 'Mia has no known drug allergies.', predicate: 'drug_allergies', value: false, domain: 'health', extra: { modality: 'negated', value_quote: 'no known drug allergies' } }
 ];
-type Case = { id: string; question: string; who: Who; relevant: string[] };
+// fast: the strict fast view should answer this alone (one person, one stored attribute named in the question,
+// no inference, date math, negation or relationship hop), so falling back to full recall is unnecessary.
+type Case = { id: string; question: string; who: Who; relevant: string[]; fast?: true };
 const cases: Case[] = [
-  { id: 'birth', question: 'When was I born?', who: 'self', relevant: ['birth'] },
-  { id: 'residence', question: 'Where do I live?', who: 'self', relevant: ['residence'] },
+  { id: 'birth', question: 'When was I born?', who: 'self', relevant: ['birth'], fast: true },
+  { id: 'residence', question: 'Where do I live?', who: 'self', relevant: ['residence'], fast: true },
   { id: 'work', question: 'What do I do for work?', who: 'self', relevant: ['job', 'employer'] },
-  { id: 'allergy', question: 'What am I allergic to?', who: 'self', relevant: ['peanuts'] },
-  { id: 'blood', question: "What's my blood type?", who: 'self', relevant: ['blood'] },
-  { id: 'car', question: 'What car do I drive?', who: 'self', relevant: ['car'] },
-  { id: 'passport', question: 'When does my passport expire?', who: 'self', relevant: ['passport'] },
+  { id: 'allergy', question: 'What am I allergic to?', who: 'self', relevant: ['peanuts'], fast: true },
+  { id: 'blood', question: "What's my blood type?", who: 'self', relevant: ['blood'], fast: true },
+  { id: 'car', question: 'What car do I drive?', who: 'self', relevant: ['car'], fast: true },
+  { id: 'passport', question: 'When does my passport expire?', who: 'self', relevant: ['passport'], fast: true },
   { id: 'travel', question: 'Do I have any travel plans?', who: 'self', relevant: ['kyoto'] },
-  { id: 'languages', question: 'What languages do I speak?', who: 'self', relevant: ['spoken'] },
-  { id: 'doctor', question: 'Who is my doctor?', who: 'self', relevant: ['doctor'] },
+  { id: 'languages', question: 'What languages do I speak?', who: 'self', relevant: ['spoken'], fast: true },
+  { id: 'doctor', question: 'Who is my doctor?', who: 'self', relevant: ['doctor'], fast: true },
   { id: 'meat', question: 'Do I eat meat?', who: 'self', relevant: ['diet'] },
   { id: 'fitness', question: 'How do I stay fit?', who: 'self', relevant: ['running'] },
-  { id: 'samBirthday', question: "When is Sam's birthday?", who: 'sam', relevant: ['samBirth'] },
-  { id: 'samJob', question: "What is Sam's job?", who: 'sam', relevant: ['samJob'] },
+  { id: 'samBirthday', question: "When is Sam's birthday?", who: 'sam', relevant: ['samBirth'], fast: true },
+  { id: 'samJob', question: "What is Sam's job?", who: 'sam', relevant: ['samJob'], fast: true },
   { id: 'samMedicine', question: 'Is Sam allergic to any medicines?', who: 'sam', relevant: ['samPenicillin'] },
-  { id: 'miaMeds', question: 'What medications does Mia take?', who: 'mia', relevant: ['albuterol', 'budesonide'] },
+  { id: 'miaMeds', question: 'What medications does Mia take?', who: 'mia', relevant: ['albuterol', 'budesonide'], fast: true },
   { id: 'miaInhaler', question: 'What inhaler does Mia use?', who: 'mia', relevant: ['budesonide'] },
   { id: 'miaDrugAllergy', question: 'Does my daughter have any drug allergies?', who: 'mia', relevant: ['miaNoAllergy'] },
   { id: 'miaSchool', question: 'Where does my daughter go to school?', who: 'mia', relevant: ['school'] },
-  { id: 'miaDoctor', question: "Who is Mia's pediatrician?", who: 'mia', relevant: ['pediatrician'] },
+  { id: 'miaDoctor', question: "Who is Mia's pediatrician?", who: 'mia', relevant: ['pediatrician'], fast: true },
   { id: 'miaAge', question: 'How old is my daughter?', who: 'mia', relevant: ['miaBirth'] },
   { id: 'spouse', question: 'Who is my spouse?', who: 'self', relevant: ['spouseLink'] }
 ];
 // What a correct answer must say, per question (checked against the answer model's text).
-const answers: Record<string, RegExp> = {
-  birth: /1991/, residence: /Dublin/i, work: /cartograph/i, allergy: /peanut/i, blood: /O\s*(neg|-)/i, car: /Subaru|Outback/i, passport: /2029/,
-  travel: /Kyoto/i, languages: /Bengali/i, doctor: /Okafor/i, meat: /vegetarian|\b(no|don't|do not)\b/i, fitness: /run/i, samBirthday: /1988|Feb|02-03/i,
-  samJob: /nurse/i, samMedicine: /penicillin/i, miaMeds: /Albuterol[\s\S]*Budesonide|Budesonide[\s\S]*Albuterol/i, miaInhaler: /Budesonide/i,
-  miaDrugAllergy: /\b(no|not|none)\b/i, miaSchool: /Maple Leaf/i, miaDoctor: /Chen/i, miaAge: /\b5\b|five/i, spouse: /Sam/
+// Dates must be complete, polarity must match, and an answer that also claims the opposite or abstains fails.
+const answers: Record<string, Expected> = {
+  birth: { says: /1991-05-21|May 21(st)?,? 1991|21(st)? May,? 1991|05\/21\/1991/i },
+  residence: { says: /Dublin/i }, work: { says: /cartograph/i }, allergy: { says: /peanut/i },
+  blood: { says: /\bO\s*(neg|-|−)/i, forbid: /\b(A|B|AB)\s*(\+|-|pos|neg)|\bO\s*(\+|pos)/i }, car: { says: /Subaru|Outback/i },
+  passport: { says: /2029-08-14|August 14(th)?,? 2029|14(th)? August,? 2029|08\/14\/2029/i },
+  travel: { says: /Kyoto/i }, languages: { says: /Bengali/i }, doctor: { says: /Okafor/i },
+  meat: { says: /vegetarian|\b(no|don['’]t|do not)\b/i, forbid: /\byes\b|\byou eat meat\b/i }, fitness: { says: /run/i },
+  samBirthday: { says: /1988-02-03|Feb(ruary|\.)? 3(rd)?\b|\b3(rd)? (of )?Feb(ruary)?\b|02\/03/i, forbid: /1991/ },
+  samJob: { says: /nurse/i }, samMedicine: { says: /penicillin/i, forbid: /\b(isn['’]t|is not|not)\s+allergic|\bno (known )?(drug|medication|medicine) allerg/i },
+  miaMeds: { says: /Albuterol[\s\S]*Budesonide|Budesonide[\s\S]*Albuterol/i }, miaInhaler: { says: /Budesonide/i },
+  miaDrugAllergy: { says: /\b(no|not|none|doesn['’]t|does not)\b[^.]*\b(drug|medication|medicine|allerg)/i, forbid: /allergic to (?!any\b|no\b)[a-z]/i },
+  miaSchool: { says: /Maple Leaf/i }, miaDoctor: { says: /Chen/i }, miaAge: { says: /\b5\b|five/i, forbid: /\b(4|6|four|six) years?\b/i }, spouse: { says: /Sam/ }
 };
 
 const methods = ['fast', 'keywords', 'auto', 'recall.keyword', 'recall.semantic', 'recall.fused', 'recall.context', 'answer'] as const;
@@ -144,23 +154,25 @@ describe('retrieval methods', () => {
       telemetry.event('eval.retrieval', { props: { question_id: c.id, method, route, relevant: c.relevant }, metrics: s,
         content: { question: c.question, ranked: r.ids.slice(0, 20).map(id => names.get(id) ?? id) } });
     }
-    // read: each search step; route: when auto answers from its fast view, that answer must hold every labelled fact.
-    // (Explicit fast mode is subject-scoped and lenient, so it cannot tell whether auto's strict view could have answered.)
+    // read: each search step. route: when auto answers from its fast view, that answer must hold every labelled fact;
+    // a question labelled fast should not fall back to full recall. The labels, not explicit fast mode (subject-scoped
+    // and lenient), decide eligibility.
     for (const method of ['fast', 'keywords', 'recall.keyword', 'recall.semantic', 'recall.fused', 'recall.context'] as const) {
       stageScore('read', method, scores[method].recall_at_10, 'recall_at_10');
       stageScore('read', method, scores[method].mrr, 'mrr');
     }
     if (route === 'fast_view') stageScore('read', 'route', scores.auto.recall_all === 1 ? 1 : 0, 'fast_answer_complete', { route, auto_recall: scores.auto.recall_all });
+    if (c.fast) stageScore('read', 'route', route === 'fast_view' ? 1 : 0, 'no_unnecessary_recall', { question: c.question, route });
     // use: the answer says the right thing, cites the labelled facts, and uses the relevant facts it was given.
     const text = (answer.result as { answer?: string }).answer ?? '', cited = new Set(ranked.answer.ids);
     const seen = ranked['recall.context'].ids.filter(id => relevant.has(id));
-    const correct = answers[c.id]!.test(text) ? 1 : 0;
+    const correct = answered(text, answers[c.id]!) ? 1 : 0;
     stageScore('use', 'answer', correct, 'correct', { question: c.question, answer: text });
     stageScore('use', 'citations', scores.answer.recall_all, 'recall');
     stageScore('use', 'citations', scores.answer.precision, 'precision');
     if (seen.length) stageScore('use', 'context_use', seen.filter(id => cited.has(id)).length / seen.length, 'relevant_used');
     recordEval({ inputs: { question: c.question, subject: c.who, relevant: c.relevant },
-      outputs: { route, answer: (answer.result as { answer?: string }).answer, ...Object.fromEntries(methods.map(m => [m, ranked[m]!.ids.slice(0, 10).map(id => names.get(id) ?? id)])) },
+      outputs: { route, fast_eligible: Boolean(c.fast), answer: (answer.result as { answer?: string }).answer, ...Object.fromEntries(methods.map(m => [m, ranked[m]!.ids.slice(0, 10).map(id => names.get(id) ?? id)])) },
       metrics: { ...Object.fromEntries(methods.flatMap(m => [[`${m}.recall_at_10`, scores[m].recall_at_10], [`${m}.mrr`, scores[m].mrr]])), answer_correct: correct },
       props: { route } });
     // End to end: the default recall must surface every labelled fact.
