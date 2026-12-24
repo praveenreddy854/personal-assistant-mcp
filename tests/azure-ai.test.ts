@@ -75,3 +75,16 @@ it('records unusable model output as a failed call, and withholds provider text 
     expect.objectContaining({kind:'embedding',ok:'false',error_code:'ai_unavailable'})]);
   expect(JSON.stringify(items)).not.toContain('private model output');
 });
+it('records a reply that fails decoding or domain validation as a failed call',async()=>{
+  const reply=(content:unknown)=>new AzureAI(config(),(async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(content)}}]}),{status:200})) as any);
+  const claim={subject_ref:'self',predicate:'height',object_ref:null,value_json:'{not json',domain:'health',valid_from:null,valid_to:null,modality:'asserted',
+    qualifiers_json:'{}',quote:'I am tall.',value_quote:'tall',change:'add',replaces:[]};
+  const items:TelemetryItem[]=[],stop=telemetry.listen(item=>items.push(item));
+  try{
+    await expect(reply({clarification:null,entities:[],claims:[claim]}).extract('I am tall.',context,{revision:0,entities:[],claims:[],truncated:false})).rejects.toMatchObject({code:'ai_invalid_output'});
+    await expect(reply({answer:'Yes.',used_claim_ids:['not-a-uuid'],missing_information:[],conflicts:[]}).answer('Am I tall?',2,[])).rejects.toMatchObject({code:'ai_invalid_output'});
+  }finally{stop();}
+  expect(items.map(i=>i.properties)).toEqual([
+    expect.objectContaining({kind:'memory_extraction',ok:'false',error_code:'ai_invalid_output'}),
+    expect.objectContaining({kind:'memory_answer',ok:'false',error_code:'ai_invalid_output'})]);
+});

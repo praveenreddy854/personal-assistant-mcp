@@ -22,6 +22,19 @@ describe('telemetry', () => {
     expect(sent.setup).toEqual(['InstrumentationKey=resolved']);
   });
 
+  it('gives up on a stalled resource lookup so startup can continue without telemetry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const telemetry = await fresh();
+      const stalled = { getToken: () => new Promise<never>(() => {}) };
+      const started = telemetry.start({ resourceId: '/subscriptions/s/resourceGroups/g/providers/microsoft.insights/components/c', role: 'test', credential: stalled as any });
+      const outcome = expect(started).rejects.toThrow('timed out');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await outcome;
+      expect(telemetry.enabled).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('withholds exception messages and stacks when content logging is off', async () => {
     const telemetry = await fresh();
     await telemetry.start({ connectionString: 'InstrumentationKey=k', content: false, role: 'test', credential });
