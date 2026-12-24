@@ -135,7 +135,8 @@ async function converse(vault: Vault, user: string) {
         try { args = JSON.parse(toolCall.arguments || '{}'); } catch { /* the server reports invalid input */ }
         const result = await client.callTool({ name: toolCall.name, arguments: args });
         const text = (result.content as { text: string }[])[0]?.text ?? '';
-        calls.push({ name: toolCall.name, args, result: JSON.parse(text || 'null'), error: Boolean(result.isError) });
+        // SDK input-validation errors are plain text, not JSON; return them to the agent like any other result.
+        calls.push({ name: toolCall.name, args, result: parsed(text || 'null'), error: Boolean(result.isError) });
         const reply = { type: 'function_call_output', call_id: toolCall.call_id, output: text };
         input.push(reply); messages.push(reply);
       }
@@ -163,8 +164,8 @@ describe('agent in the loop', () => {
       // Failure text can quote provider errors and remembered values, so it is content.
       telemetry.event('eval.agent', { props: { scenario: scenario.id, kind: scenario.kind, attempt, passed: result.passed, failures: telemetry.content ? failures : undefined, tools: result.tools },
         metrics: { passed: result.passed ? 1 : 0, failed_checks: failures.length, steps: result.steps, tool_calls: result.tools.length, latency_ms: result.latency },
-        // Tool outputs are JSON text; parse them in this telemetry-only copy so credential keys (pairing_code) are redacted.
-        content: { user: scenario.user, transcript: run?.messages.map(m => m.type === 'function_call_output' ? { ...m, output: parsed(m.output) } : m), calls: run?.calls } });
+        // Tool arguments and outputs are JSON text; parse them in this telemetry-only copy so credential keys (pairing_code, capture_token) are redacted.
+        content: { user: scenario.user, transcript: run?.messages.map(m => m.type === 'function_call_output' ? { ...m, output: parsed(m.output) } : m.type === 'function_call' ? { ...m, arguments: parsed(m.arguments) } : m), calls: run?.calls } });
     }
     const passRate = attempts.filter(a => a.passed).length / attempts.length;
     recordEval({ inputs: { user: scenario.user }, outputs: attempts.map(({ passed, failures, tools, final }) => ({ passed, failures, tools, final })),
