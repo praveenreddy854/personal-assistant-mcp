@@ -32,6 +32,9 @@ function searchStage(method:string,start:number,question:string,hits:{claim:any;
 function writeStage(stage:string,start:number,props:Record<string,unknown>,metrics:Record<string,number>={},content?:unknown){
   telemetry.event('write.stage',{props:{stage,...props},metrics:{duration_ms:elapsed(start),...metrics},content});
 }
+/** Reported once the transaction that stored the plan has succeeded, so retries and rolled-back writes never count as saved. */
+const committed=(plan:Plan,start:number,via:'direct'|'approval')=>writeStage('commit',start,{source_kind:plan.source.kind,via},
+  {claims:unique(plan.claims.map(c=>c.id)).length,entities:plan.entities.length,superseded:plan.claims.filter(c=>c.change!=='add').reduce((sum,c)=>sum+c.targets.length,0)});
 
 export class MemoryService {
   constructor(public db:Database,public ai:MemoryAI,public embeddingVersion:string){}
@@ -65,7 +68,8 @@ export class MemoryService {
     requireThat(source.text.trim()&&source.text.length<=100000,'invalid_source','Provide 1–100000 characters of source information.');
     // In the shared family vault, bind the request UUID to the member so another member can't replay it.
     const digest=hash(actor.issuer==='family-token'?{source,member:actor.subject}:source),cached=await this.reserve(actor,key,digest);if(cached)return cached;
-    let step='extract',start=performance.now();
+    // One `result` event per write attempt (saved, approval_required, needs_clarification or failed) is the dashboard's denominator.
+    let step='extract',start=performance.now();const begun=start;
     try{
       let snapshot=await this.snapshot(actor,source.text);
       const extraction=ExtractionSchema.parse(await this.ai.extract(source.text,source.context,snapshot));
@@ -76,7 +80,8 @@ export class MemoryService {
         {text:source.text,extraction});
       if(extraction.clarification){
         const result={status:'needs_clarification',question:extraction.clarification};
-        await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);requireThat(row&&!row.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);await tx.set('operations',key,{result,lease_until:null});});return result;
+        await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);requireThat(row&&!row.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);await tx.set('operations',key,{result,lease_until:null});});
+        writeStage('result',begun,{source_kind:source.kind,outcome:result.status});return result;
       }
       requireThat(extraction.claims.length||source.kind==='form','no_supported_claims','No source-supported facts could be extracted.');
       snapshot=await this.db.withVault(actor,false,async tx=>{
@@ -98,7 +103,9 @@ export class MemoryService {
         {claims:plan.claims.length,new_entities:plan.entities.length,targeted:plan.claims.filter(c=>c.targets.length).length,
           duplicates:plan.claims.filter(c=>snapshot.claims.some(old=>old.id===c.id)).length});
       step='commit';
-      return await this.db.withVault(actor,true,async tx=>{
+      const committing=performance.now();let applied=false;
+      const saved=await this.db.withVault(actor,true,async tx=>{
+        applied=false;
         const replay=await tx.get('operations',key);
         requireThat(replay&&!replay.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);
         requireThat(replay.request_hash===digest,'idempotency_conflict','Idempotency key content changed.',409);
@@ -110,11 +117,14 @@ export class MemoryService {
           const preview=plan.claims.map(c=>({subject:plan.entities.find(e=>e.id===c.subject_id)?.name??snapshot.entities.find(e=>e.id===c.subject_id)?.name,predicate:c.predicate,value:c.value,object:c.object_id,change:c.change,valid_from:c.valid_from,valid_to:c.valid_to,
             existing:snapshot.claims.filter(old=>c.targets.some(t=>t.id===old.id)).map(old=>({id:old.id,value:old.value,object_id:old.object_id,status:old.status})),quote:c.quote}));
           result=await this.proposal(tx,actor,'edit',plan,preview,'Show this exact proposal. A fully specified direct user edit counts as approval; otherwise ask. Relay the actual user message with decide_change.');
-        }else result=await this.applyPlan(tx,plan);
+        }else{result=await this.applyPlan(tx,plan);applied=true;}
         await tx.set('operations',key,{result,lease_until:null});return result;
       });
+      if(applied)committed(plan,committing,'direct');
+      writeStage('result',begun,{source_kind:source.kind,outcome:saved.status});
+      return saved;
     }catch(error){
-      writeStage('failed',start,{source_kind:source.kind,step,error_code:error instanceof MemoryError?error.code:'internal_error'});
+      writeStage('result',begun,{source_kind:source.kind,outcome:'failed',step,error_code:error instanceof MemoryError?error.code:'internal_error'});
       await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);if(row&&!row.forgotten&&row.result?.status==='processing')await tx.set('operations',key,{lease_until:now()});}).catch(()=>{});throw error;
     }
   }
@@ -188,7 +198,6 @@ export class MemoryService {
     requireThat(row&&row.status==='draft'&&row.revision===source.form_revision,'stale_form','The form changed or was finalized. Capture a new final snapshot.',409);
   }
   async applyPlan(tx:Tx,plan:Plan){
-    const started=performance.now();
     await this.checkForm(tx,plan.source);
     for(const entity of plan.entities){
       const candidates=await tx.find('entities',{where:{kind:entity.kind}});
@@ -231,13 +240,13 @@ export class MemoryService {
     }
     if(plan.source.form_session_id)await tx.set('form_sessions',plan.source.form_session_id,{status:'finalized',capture_hash:null,pair_hash:null});
     await this.db.bump(tx);
-    writeStage('commit',started,{source_kind:plan.source.kind},{claims:processed.size,entities:plan.entities.length,
-      superseded:plan.claims.filter(c=>c.change!=='add').reduce((sum,c)=>sum+c.targets.length,0)});
     return {status:'saved',claim_ids:unique(plan.claims.filter(c=>c.change!=='retraction').map(c=>c.id)),source_id:sourceId};
   }
   async decide(actor:Actor,id:string,decision:'approve'|'reject',userMessage:string){
     requireThat(userMessage.trim(),'approval_message_required','Include the actual user instruction or confirmation, not generated approval.');
-    return this.db.withVault(actor,true,async tx=>{
+    const start=performance.now();let applied:Plan|undefined;
+    const outcome=await this.db.withVault(actor,true,async tx=>{
+      applied=undefined;
       const proposal=await tx.get('proposals',id);requireThat(proposal,'not_found','This proposal does not exist in the vault.',404);
       requireThat(proposal.client_id===actor.clientId,'wrong_client','Only the proposing client may relay this chat decision.',403);
       if(proposal.status==='applied')return proposal.result;
@@ -246,8 +255,11 @@ export class MemoryService {
       if(decision==='reject'){await tx.set('proposals',id,{status:'rejected',payload:{},preview:[]});return {status:'rejected',proposal_id:id};}
       requireThat(proposal.base_revision===tx.revision,'stale_proposal','The vault changed since the preview. Regenerate the proposal.',409);
       const result=proposal.kind==='forget'?await this.applyForget(tx,proposal.payload,proposal.payload.field_scope??hash([])):proposal.kind==='discard_form'?await this.discardForm(tx,proposal.payload):await this.applyPlan(tx,proposal.payload);
+      if(proposal.kind==='edit')applied=proposal.payload;
       await tx.set('proposals',id,{status:'applied',result,payload:{},preview:[]});return result;
     });
+    if(applied)committed(applied,start,'approval');
+    return outcome;
   }
   async proposeForget(actor:Actor,claimIds:string[],reason:string){
     requireThat(claimIds.length>0&&claimIds.length<=100,'invalid_scope','Select 1–100 claim IDs to forget.');

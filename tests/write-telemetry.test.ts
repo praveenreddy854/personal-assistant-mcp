@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { telemetry, type TelemetryItem } from '../src/telemetry.js';
+import { MemoryError } from '../src/errors.js';
 import { context } from './helpers.js';
 import { syntheticVault } from './evals/vault.js';
 
 let items: TelemetryItem[] = [], stop = () => {};
-const listen = () => { items = []; stop = telemetry.listen(item => items.push(item)); };
+const listen = () => { stop(); items = []; stop = telemetry.listen(item => items.push(item)); };
 afterEach(() => stop());
 const steps = () => items.filter(i => i.name === 'write.stage').map(i => i.properties.stage);
 
@@ -14,23 +15,43 @@ describe('write-path telemetry', () => {
     const vault = await syntheticVault();
     listen();
     await vault.fact('I live in Dublin.', 'residence', 'Dublin');
-    expect(steps()).toEqual(['extract', 'plan', 'commit']);
-    const [extract, plan, commit] = items.filter(i => i.name === 'write.stage');
+    expect(steps()).toEqual(['extract', 'plan', 'commit', 'result']);
+    const [extract, plan, commit, result] = items.filter(i => i.name === 'write.stage');
     expect(extract!.measurements).toMatchObject({ claims: 1, new_entities: 0, corrections: 0 });
     expect(plan!.properties.outcome).toBe('save');
     expect(plan!.measurements).toMatchObject({ claims: 1, targeted: 0, duplicates: 0 });
-    expect(commit!.measurements).toMatchObject({ claims: 1, superseded: 0 });
+    expect(commit!).toMatchObject({ properties: { via: 'direct' }, measurements: { claims: 1, superseded: 0 } });
+    expect(result!.properties.outcome).toBe('saved');
     expect(items.find(i => i.name === 'view.rebuild')!.measurements).toMatchObject({ claims: 1, topics: 1, entries: 1, summaries: 1, overflow: 0 });
   });
 
-  it('reports a correction as needing approval', async () => {
+  it('reports a correction as needing approval, and its commit only once approved', async () => {
     const vault = await syntheticVault();
     const old = await vault.fact('I live in Dublin.', 'residence', 'Dublin');
     listen();
     const result = await vault.write('Correction: I live in Cork.', { quote: 'I live in Cork.', predicate: 'residence', value: 'Cork', value_quote: 'Cork', change: 'correction', replaces: [old.id] });
     expect(result.status).toBe('approval_required');
     expect(items.find(i => i.properties.stage === 'plan')!).toMatchObject({ properties: { outcome: 'approval_required' }, measurements: { targeted: 1 } });
-    expect(steps()).not.toContain('commit');
+    expect(steps()).toEqual(['extract', 'plan', 'result']);
+    expect(items.at(-1)!.properties.outcome).toBe('approval_required');
+    listen();
+    await vault.memory.decide(vault.actor, result.proposal_id, 'approve', 'Correction: I live in Cork.');
+    expect(items.filter(i => i.name === 'write.stage')).toEqual([expect.objectContaining({ properties: expect.objectContaining({ stage: 'commit', via: 'approval' }), measurements: expect.objectContaining({ claims: 1, superseded: 1 }) })]);
+  });
+
+  it('does not report a commit when the storing transaction fails', async () => {
+    const vault = await syntheticVault(), withVault = vault.memory.db.withVault.bind(vault.memory.db);
+    let writes = 0;
+    vault.memory.db.withVault = (async (actor: any, write: boolean, run: any) => {
+      const result = await withVault(actor, write, run);
+      // The first write reserves the request; the second stores the plan.
+      if (write && ++writes === 2) throw new MemoryError('concurrent_change', 'Simulated conflict.', 409);
+      return result;
+    }) as typeof withVault;
+    listen();
+    await expect(vault.fact('I live in Dublin.', 'residence', 'Dublin')).rejects.toThrow();
+    expect(steps()).toEqual(['extract', 'plan', 'result']);
+    expect(items.at(-1)!.properties).toMatchObject({ outcome: 'failed', step: 'commit', error_code: 'concurrent_change' });
   });
 
   it('reports the step and error code of a rejected write', async () => {
@@ -39,6 +60,6 @@ describe('write-path telemetry', () => {
     vault.ai.extractions.push({ clarification: null, entities: [], claims: [{ subject_ref: vault.self, predicate: 'residence', object_ref: null, value: 'Paris', domain: 'identity',
       valid_from: null, valid_to: null, modality: 'asserted', qualifiers: {}, quote: 'I live in Paris.', value_quote: 'Paris', change: 'add', replaces: [] }] });
     await expect(vault.memory.remember(vault.actor, 'I moved.', context, randomUUID())).rejects.toMatchObject({ code: 'ungrounded_claim' });
-    expect(items.find(i => i.properties.stage === 'failed')!.properties).toMatchObject({ step: 'plan', error_code: 'ungrounded_claim' });
+    expect(items.find(i => i.properties.stage === 'result')!.properties).toMatchObject({ outcome: 'failed', step: 'plan', error_code: 'ungrounded_claim' });
   });
 });

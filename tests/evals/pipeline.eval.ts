@@ -89,7 +89,8 @@ describe('write path, step by step', () => {
     lastExtraction = undefined;
     let result: any, error: any;
     try { result = await v.memory.remember(v.actor, c.text, context, randomUUID()); } catch (e) { error = e; }
-    const outcome: Outcome | string = error ? 'rejected' : result.status;
+    // Only the intended refusal counts as a rejection; provider or auth errors fail the case.
+    const outcome: Outcome | string = error ? (error.code === 'no_supported_claims' ? 'rejected' : `error: ${error.code ?? error.message}`) : result.status;
     const failures: string[] = [];
     const score = (stage: string, check: string, value: number, detail?: unknown) => { stageScore('write', stage, value, check, detail); if (value < 1) failures.push(`${stage}.${check}`); };
 
@@ -119,7 +120,8 @@ describe('write path, step by step', () => {
         if (want.negative) score('extract', 'negation', claim.modality === 'negated' || claim.value === false || /\b(no|non|never|false|not)\b/i.test(found!.shown) ? 1 : 0, { claim });
         else score('extract', 'value', want.value.test(found!.shown) ? 1 : 0, { want: String(want.value), got: found!.shown });
         if (want.modality) score('extract', 'modality', claim.modality === want.modality ? 1 : 0, { want: want.modality, got: claim.modality });
-        score('extract', 'change', claim.change === (want.change ?? 'add') || (want.change && ['correction', 'transition'].includes(claim.change)) ? 1 : 0, { want: want.change ?? 'add', got: claim.change });
+        // A correction marks the old fact wrong; a transition keeps it as history. They are not interchangeable.
+        score('extract', 'change', claim.change === (want.change ?? 'add') ? 1 : 0, { want: want.change ?? 'add', got: claim.change });
         if (want.valid_from) score('extract', 'dates', claim.valid_from === want.valid_from ? 1 : 0, { want: want.valid_from, got: claim.valid_from });
         if (want.qualifiers) score('extract', 'qualifiers', Object.keys(claim.qualifiers ?? {}).length > 0 ? 1 : 0, { got: claim.qualifiers });
       }
@@ -163,7 +165,7 @@ describe('write path, step by step', () => {
 });
 
 // ---------- use: answering from retrieved context ----------
-type UseCase = { id: string; behaviour: string; question: string; relevant: string[]; answer: RegExp; forbid?: RegExp; abstain?: boolean; conflict?: boolean; people?: string[] };
+type UseCase = { id: string; behaviour: string; question: string; relevant: string[]; answer: RegExp; forbid?: RegExp; abstain?: boolean; conflict?: boolean; people?: string[]; as_of?: string };
 const uses: UseCase[] = [
   { id: 'unknown', behaviour: 'abstain', question: 'What is my shoe size?', relevant: [], answer: /./, abstain: true, forbid: /\b\d{1,2}(\.\d)?\b/ },
   { id: 'unknown-other-person', behaviour: 'abstain', question: "What is Sam's blood type?", relevant: [], answer: /./, abstain: true, forbid: /Sam['’]?s? blood type is O/i },
@@ -175,7 +177,8 @@ const uses: UseCase[] = [
   { id: 'negation', behaviour: 'negation', question: 'Is Mia allergic to any drugs?', relevant: ['miaNoAllergy'], answer: /\b(no|not|none|doesn't|does not)\b/i },
   { id: 'plan-not-done', behaviour: 'modality', question: 'Have I been to Kyoto?', relevant: ['kyoto'], answer: /plan|not yet|haven't|have not|no record|upcoming|intend/i },
   { id: 'relationship-hop', behaviour: 'multi_hop', question: 'What medications does my daughter take?', relevant: ['albuterol', 'budesonide', 'childLink'], answer: /Albuterol[\s\S]*Budesonide|Budesonide[\s\S]*Albuterol/i },
-  { id: 'date-math', behaviour: 'date_math', question: 'How old is my daughter?', relevant: ['miaBirth', 'childLink'], answer: /\b5\b|five/i }
+  // Pinned to the fixture date so the expected age does not change with the calendar.
+  { id: 'date-math', behaviour: 'date_math', question: 'How old is my daughter?', relevant: ['miaBirth', 'childLink'], answer: /\b5\b|five/i, as_of: '2026-11-14' }
 ];
 
 describe('use: answering from context', () => {
@@ -213,7 +216,7 @@ describe('use: answering from context', () => {
   }, 600_000);
 
   it.each(uses)('$behaviour/$id: $question', async c => {
-    const result = await vault.memory.lookup(vault.actor, c.question, 2, { mode: 'answer', timezone } as never) as any;
+    const result = await vault.memory.lookup(vault.actor, c.question, 2, { mode: 'answer', timezone, as_of: c.as_of } as never) as any;
     const answer: string = result.answer ?? '', cited: string[] = result.claims.map((x: any) => x.id), relevant = new Set(c.relevant.map(k => ids.get(k)!));
     const checks: Record<string, number> = {};
     checks.correct = c.abstain ? (result.missing_information.length > 0 ? 1 : 0) : c.answer.test(answer) ? 1 : 0;

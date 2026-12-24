@@ -126,7 +126,8 @@ describe('retrieval methods', () => {
     ranked.keywords = { ids: keywords.result.claims.map(x => x.id), latency: keywords.latency };
     const auto = await capture(() => vault.memory.lookup(vault.actor, c.question, 2, { timezone } as never));
     ranked.auto = { ids: auto.result.claims.map(x => x.id), latency: auto.latency };
-    const answer = await capture(() => vault.memory.lookup(vault.actor, c.question, 2, { mode: 'answer', timezone } as never));
+    // miaAge is pinned to the fixture date so the expected age does not change with the calendar.
+    const answer = await capture(() => vault.memory.lookup(vault.actor, c.question, 2, { mode: 'answer', timezone, as_of: c.id === 'miaAge' ? '2026-11-14' : undefined } as never));
     for (const method of ['recall.keyword', 'recall.semantic', 'recall.fused'] as const) {
       const item = stage(answer.items, method);
       ranked[method] = { ids: stageIds(item), latency: item?.measurements.duration_ms ?? 0 };
@@ -143,15 +144,13 @@ describe('retrieval methods', () => {
       telemetry.event('eval.retrieval', { props: { question_id: c.id, method, route, relevant: c.relevant }, metrics: s,
         content: { question: c.question, ranked: r.ids.slice(0, 20).map(id => names.get(id) ?? id) } });
     }
-    // read: each search step; route: a fast-view answer must be complete (correctness), and a complete fast view
-    // should be used instead of slower full recall (efficiency).
+    // read: each search step; route: when auto answers from its fast view, that answer must hold every labelled fact.
+    // (Explicit fast mode is subject-scoped and lenient, so it cannot tell whether auto's strict view could have answered.)
     for (const method of ['fast', 'keywords', 'recall.keyword', 'recall.semantic', 'recall.fused', 'recall.context'] as const) {
       stageScore('read', method, scores[method].recall_at_10, 'recall_at_10');
       stageScore('read', method, scores[method].mrr, 'mrr');
     }
-    const route_detail = { route, fast_recall: scores.fast.recall_all };
-    if (route === 'fast_view') stageScore('read', 'route', scores.fast.recall_all === 1 ? 1 : 0, 'fast_answer_complete', route_detail);
-    else stageScore('read', 'route', scores.fast.recall_all === 1 ? 0 : 1, 'fast_used_when_possible', route_detail);
+    if (route === 'fast_view') stageScore('read', 'route', scores.auto.recall_all === 1 ? 1 : 0, 'fast_answer_complete', { route, auto_recall: scores.auto.recall_all });
     // use: the answer says the right thing, cites the labelled facts, and uses the relevant facts it was given.
     const text = (answer.result as { answer?: string }).answer ?? '', cited = new Set(ranked.answer.ids);
     const seen = ranked['recall.context'].ids.filter(id => relevant.has(id));
