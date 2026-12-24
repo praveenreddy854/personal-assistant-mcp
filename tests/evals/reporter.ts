@@ -24,10 +24,12 @@ export default class EvalReporter implements Reporter {
       for (const test of module.children.allTests()) {
         const { state, errors } = test.result() as { state: string; errors?: { message?: string }[] };
         const meta = (test.meta() as { eval?: EvalRecord }).eval ?? {};
+        // Assertion messages quote expected and received memory values and provider text.
+        const error = errors?.[0]?.message?.slice(0, 4000), withheld = error && !telemetry.content ? 'Message withheld (TELEMETRY_CONTENT=false).' : error;
         counts.cases++;
         if (state === 'passed') counts.passed++; else if (state === 'failed') counts.failed++; else counts.skipped++;
         telemetry.event('eval.case', {
-          props: { ...run, suite, case: test.fullName, state, error: errors?.[0]?.message?.slice(0, 4000), ...meta.props },
+          props: { ...run, suite, case: test.fullName, state, error: withheld, ...meta.props },
           metrics: { duration_ms: test.diagnostic()?.duration, passed: state === 'passed' ? 1 : 0, ...meta.metrics },
           content: meta.inputs === undefined && meta.outputs === undefined ? undefined : { inputs: meta.inputs, outputs: meta.outputs }
         });

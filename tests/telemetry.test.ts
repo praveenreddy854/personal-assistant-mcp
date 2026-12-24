@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // A stand-in Application Insights SDK that records what would be sent.
-const sent = vi.hoisted(() => ({ setup: [] as string[], exceptions: [] as any[] }));
+const sent = vi.hoisted(() => ({ setup: [] as string[], exceptions: [] as any[], collect: {} as Record<string, boolean> }));
 vi.mock('applicationinsights', () => {
   const defaultClient = { config: {} as any, trackEvent: () => {}, trackException: (item: any) => sent.exceptions.push(item), flush: async () => {} };
-  const sdk = { defaultClient, start: () => {}, setup: (connection: string) => { sent.setup.push(connection); return { setAutoCollectConsole: () => {} }; } };
+  const sdk = { defaultClient, start: () => {}, setup: (connection: string) => { sent.setup.push(connection); const chain: any = { setAutoCollectConsole: (on: boolean) => { sent.collect.console = on; return chain; }, setAutoCollectExceptions: (on: boolean) => { sent.collect.exceptions = on; return chain; } }; return chain; } };
   return { default: sdk, ...sdk };
 });
 
 const credential = { getToken: async () => ({ token: 'arm-token', expiresOnTimestamp: Date.now() + 60_000 }) };
-async function fresh() { vi.resetModules(); sent.setup = []; sent.exceptions = []; return (await import('../src/telemetry.js')).telemetry; }
+async function fresh() { vi.resetModules(); sent.setup = []; sent.exceptions = []; sent.collect = {}; return (await import('../src/telemetry.js')).telemetry; }
 afterEach(() => vi.unstubAllGlobals());
 
 describe('telemetry', () => {
@@ -30,6 +30,8 @@ describe('telemetry', () => {
     expect(exception.name).toBe('SyntaxError');
     expect(`${exception.message}\n${exception.stack}`).not.toContain('private note');
     expect(properties).toMatchObject({ route: '/mcp' });
+    // Console lines and uncaught exceptions would bypass that withholding.
+    expect(sent.collect).toEqual({ console: false, exceptions: false });
   });
 
   it('sends exception messages when content logging is on', async () => {
@@ -37,5 +39,6 @@ describe('telemetry', () => {
     await telemetry.start({ connectionString: 'InstrumentationKey=k', role: 'test', credential });
     telemetry.exception(new Error('details'));
     expect(sent.exceptions[0].exception.message).toBe('details');
+    expect(sent.collect).toEqual({ console: true, exceptions: true });
   });
 });

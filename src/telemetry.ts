@@ -42,7 +42,10 @@ export const telemetry={
     process.env.OTEL_SERVICE_NAME??=options.role;
     // CommonJS package: Node exposes module.exports as default; some loaders return it directly.
     const loaded:any=await import('applicationinsights'),insights=typeof loaded.default?.setup==='function'?loaded.default:loaded;
-    insights.setup(connectionString).setAutoCollectConsole(options.console??true,options.console??true);
+    // Console lines and uncaught exception messages can quote memory content, so the content opt-out turns them off too.
+    // Exceptions caught by the service still go through telemetry.exception, which withholds their messages.
+    const logs=sendContent&&(options.console??true);
+    insights.setup(connectionString).setAutoCollectConsole(logs,logs).setAutoCollectExceptions(sendContent);
     if(entra)insights.defaultClient.config.aadTokenCredential=credential;
     insights.start();
     client=insights.defaultClient;
