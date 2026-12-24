@@ -17,12 +17,21 @@ const text=(value:unknown)=>typeof value==='string'?value:JSON.stringify(value,(
 export const actorKey=(actor:{issuer:string;subject:string})=>createHash('sha256').update(`${actor.issuer}\n${actor.subject}`).digest('hex').slice(0,16);
 export const elapsed=(start:number)=>Math.round((performance.now()-start)*10)/10;
 
-/** Resolve a connection string from an Application Insights resource ID using Entra ID (ARM read). */
+/**
+ * Resolve a connection string from an Application Insights resource ID using Entra ID (ARM read).
+ * Startup waits for this, so a stalled credential or ARM request gives up after 10 seconds.
+ */
 async function lookupConnectionString(resourceId:string,credential:TokenCredential){
-  const token=await credential.getToken('https://management.azure.com/.default');
-  const response=await fetch(`https://management.azure.com${resourceId}?api-version=2020-02-02`,{headers:{Authorization:`Bearer ${token?.token}`}});
-  if(!response.ok)throw new Error(`Could not read Application Insights resource (${response.status}).`);
-  return (await response.json()).properties?.ConnectionString as string;
+  const controller=new AbortController(),signal=controller.signal;
+  const expired=new Promise<never>((_,reject)=>signal.addEventListener('abort',()=>reject(new Error('Application Insights lookup timed out.')),{once:true}));
+  const timer=setTimeout(()=>controller.abort(),10_000);
+  try{
+    // Race as well, in case a credential ignores the abort signal.
+    const token=await Promise.race([credential.getToken('https://management.azure.com/.default',{abortSignal:signal}),expired]);
+    const response=await Promise.race([fetch(`https://management.azure.com${resourceId}?api-version=2020-02-02`,{headers:{Authorization:`Bearer ${token?.token}`},signal}),expired]);
+    if(!response.ok)throw new Error(`Could not read Application Insights resource (${response.status}).`);
+    return (await Promise.race([response.json(),expired])).properties?.ConnectionString as string;
+  }finally{clearTimeout(timer);}
 }
 
 export const telemetry={
