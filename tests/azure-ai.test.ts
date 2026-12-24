@@ -1,6 +1,7 @@
 import { it,expect,vi } from 'vitest';
 import { AzureAI } from '../src/ai.js';
 import { loadConfig } from '../src/config.js';
+import { telemetry,type TelemetryItem } from '../src/telemetry.js';
 import { context,cosmosEnv } from './helpers.js';
 const config=()=>loadConfig({NODE_ENV:'test',PUBLIC_URL:'http://localhost:3000',...cosmosEnv,AUTH_MODE:'development',DEV_TOKEN:'x'.repeat(40),
   AZURE_OPENAI_ENDPOINT:'https://memory-example.openai.azure.com',AZURE_OPENAI_CHAT_DEPLOYMENT:'memory-reasoning',AZURE_OPENAI_EMBEDDING_DEPLOYMENT:'memory-embedding',AZURE_OPENAI_API_KEY:'unit-test-key-not-a-secret'});
@@ -54,4 +55,23 @@ it('reports a content-filter rejection as non-retryable without exposing provide
   const error=await ai.extract('A statement',context,{revision:0,entities:[],claims:[],truncated:false}).catch(e=>e);
   expect(error).toMatchObject({code:'ai_content_filtered',status:422});
   expect(error.message).not.toContain('content management policy');
+});
+it('reports a filtered completion returned with HTTP 200 as a content-filter rejection',async()=>{
+  const body=JSON.stringify({choices:[{finish_reason:'content_filter',message:{content:''}}]});
+  const ai=new AzureAI(config(),(async()=>new Response(body,{status:200})) as any);
+  await expect(ai.extract('A statement',context,{revision:0,entities:[],claims:[],truncated:false})).rejects.toMatchObject({code:'ai_content_filtered',status:422});
+});
+it('records unusable model output as a failed call, and withholds provider text when content logging is off',async()=>{
+  const items:TelemetryItem[]=[],stop=telemetry.listen(item=>items.push(item));
+  try{
+    await telemetry.start({content:false,role:'test'});
+    const invalid=new AzureAI(config(),(async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'not json'}}]}),{status:200})) as any);
+    await expect(invalid.extract('A statement',context,{revision:0,entities:[],claims:[],truncated:false})).rejects.toMatchObject({code:'ai_invalid_output'});
+    const broken=new AzureAI(config(),(async()=>{throw new SyntaxError('Unexpected token in private model output');}) as any);
+    await expect(broken.embed('text')).rejects.toMatchObject({code:'ai_unavailable'});
+  }finally{stop();await telemetry.start({content:true,role:'test'});}
+  expect(items.map(i=>i.properties)).toEqual([
+    expect.objectContaining({kind:'memory_extraction',ok:'false',http_status:'200',error_code:'ai_invalid_output'}),
+    expect.objectContaining({kind:'embedding',ok:'false',error_code:'ai_unavailable'})]);
+  expect(JSON.stringify(items)).not.toContain('private model output');
 });

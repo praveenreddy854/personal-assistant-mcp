@@ -118,8 +118,10 @@ export function rank(entries:Entry[],question:string,strict:boolean) {
     const asksForModel=words.length===1&&keys.length===2&&keys[0]===words[0]&&
       keys[1]==='model'&&/\bdo i use\b/i.test(question);
     // Filler words in a predicate ("of" in date_of_birth) need not appear in the question.
+    // A predicate made only of filler words (e.g. "use") cannot be covered; a matching value is not enough.
+    const meaningful=keys.filter(key=>!skip.has(key));
     const predicateCovered=words.some(word=>Object.hasOwn(names,word)&&names[word]===e.predicate)||
-      keys.filter(key=>!skip.has(key)).every(key=>words.some(word=>
+      meaningful.length>0&&meaningful.every(key=>words.some(word=>
         key===word||(Object.hasOwn(synonyms,word)&&synonyms[word]!.includes(key))));
     let score=0;
     const matched:string[]=[];

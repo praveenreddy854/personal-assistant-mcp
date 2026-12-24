@@ -3,8 +3,10 @@ import { telemetry } from './telemetry.js';
 
 const config=loadConfig();
 // Start before loading HTTP, Express and Cosmos modules so their calls are instrumented.
+// An observability outage must not take memory serving offline.
 await telemetry.start({connectionString:config.APPLICATIONINSIGHTS_CONNECTION_STRING,resourceId:config.APPLICATIONINSIGHTS_RESOURCE_ID,
-  authentication:config.APPLICATIONINSIGHTS_AUTHENTICATION_STRING,content:config.TELEMETRY_CONTENT==='true',role:'personal-memory-mcp'});
+  authentication:config.APPLICATIONINSIGHTS_AUTHENTICATION_STRING,content:config.TELEMETRY_CONTENT==='true',role:'personal-memory-mcp'})
+  .catch(error=>console.error(`Telemetry disabled: ${error instanceof Error?error.message:error}`));
 const [{ Database },{ AzureAI },{ MemoryService },{ createApp }]=await Promise.all([
   import('./db.js'),import('./ai.js'),import('./memory.js'),import('./app.js')
 ]);

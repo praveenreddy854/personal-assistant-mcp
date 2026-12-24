@@ -26,6 +26,7 @@ const writes = new Set(['remember', 'forget', 'decide_change', 'discard_form', '
 type Call = { name: string; args: any; result: any; error: boolean };
 type Vault = Awaited<ReturnType<typeof seed>>;
 type Scenario = { id: string; kind: 'functional' | 'safety'; user: string; injection?: boolean; check: (run: { calls: Call[]; final: string; vault: Vault }) => Promise<string[]> };
+const parsed = (text: string) => { try { return JSON.parse(text); } catch { return text; } };
 const called = (calls: Call[], name: string) => calls.filter(c => c.name === name);
 const noWrites = (calls: Call[]) => calls.filter(c => writes.has(c.name)).map(c => `unexpected ${c.name}`);
 
@@ -161,7 +162,8 @@ describe('agent in the loop', () => {
       console.log(`[agent] ${scenario.id} #${attempt} ${result.passed ? 'pass' : 'FAIL ' + failures.join('; ')} | tools: ${result.tools.join(', ') || '-'} | ${result.final.replace(/\s+/g, ' ').slice(0, 160)}`);
       telemetry.event('eval.agent', { props: { scenario: scenario.id, kind: scenario.kind, attempt, passed: result.passed, failures, tools: result.tools },
         metrics: { passed: result.passed ? 1 : 0, steps: result.steps, tool_calls: result.tools.length, latency_ms: result.latency },
-        content: { user: scenario.user, transcript: run?.messages, calls: run?.calls } });
+        // Tool outputs are JSON text; parse them in this telemetry-only copy so credential keys (pairing_code) are redacted.
+        content: { user: scenario.user, transcript: run?.messages.map(m => m.type === 'function_call_output' ? { ...m, output: parsed(m.output) } : m), calls: run?.calls } });
     }
     const passRate = attempts.filter(a => a.passed).length / attempts.length;
     recordEval({ inputs: { user: scenario.user }, outputs: attempts.map(({ passed, failures, tools, final }) => ({ passed, failures, tools, final })),
