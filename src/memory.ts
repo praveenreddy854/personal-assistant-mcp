@@ -354,23 +354,31 @@ export class MemoryService {
   private async forgetScope(tx:Tx,targets:any[]){
     for(;;){
       const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:targets.map(c=>c.id)}}));
-      const ids=new Set(targets.map(c=>c.id)),sourceIds=unique(evidence.map(e=>e.source_id as string));
+      const fields=await this.forgetFields(tx,targets,evidence);
+      // A previewed field's answer also leaves its finalized form text, even
+      // when no claim evidence links to that field.
+      const forms=fields.length?await tx.find('sources',{where:{form_session_id:unique(fields.map(f=>f.session_id))}}):[];
+      const texts=new Map<string,string>([...evidence.map(e=>[e.source_id,e.text] as [string,string]),...forms.map(row=>[row.id,row.text] as [string,string])]);
+      const ids=new Set(targets.map(c=>c.id)),sourceIds=[...texts.keys()];
       const literals=unique(evidence.map(e=>e.value_quote as string).filter(Boolean));
       const spans=new Map(sourceIds.map(id=>[id,forgetSpans(evidence.filter(e=>e.source_id===id),literals)]));
+      for(const row of forms)for(const field of fields)if(field.session_id===row.form_session_id){
+        const line=fieldLine(row.text,field.field_key);if(line)spans.get(row.id)!.push(line);
+      }
       const others=sourceIds.length?(await tx.find('claim_evidence',{where:{source_id:sourceIds,relation:'supports'}})).filter(e=>!ids.has(e.claim_id)):[];
       const erased=new Set(others.filter(e=>!evident({...e,value_quote:redact(e.value_quote??'',spans.get(e.source_id)!.map(s=>({start:s.start-e.value_start,end:s.end-e.value_start})))})).map(e=>e.id));
       const candidates=unique(others.filter(e=>erased.has(e.id)).map(e=>e.claim_id as string));
       const supports=candidates.length?await tx.find('claim_evidence',{where:{claim_id:candidates,relation:'supports'}}):[];
       // Evidence redacted by an earlier forget is no longer support either.
       const dependent=candidates.filter(id=>!supports.some(e=>e.claim_id===id&&!erased.has(e.id)&&evident(e)));
-      if(!dependent.length)return {targets,evidence,fields:await this.forgetFields(tx,targets,evidence)};
+      if(!dependent.length)return {targets,evidence,fields,sources:sourceIds.map(id=>({id,text:texts.get(id)!,spans:spans.get(id)!}))};
       targets=[...targets,...await tx.find('claims',{where:{id:dependent}})];
     }
   }
   async applyForget(tx:Tx,payload:{lineages:string[]},approvedScope?:string){
     const selected=await tx.find('claims',{where:{lineage_id:payload.lineages}});
     requireThat(selected.length,'not_found','The selected memories no longer exist.',404);
-    const {targets,evidence,fields:scope}=await this.forgetScope(tx,selected);
+    const {targets,evidence,fields:scope,sources}=await this.forgetScope(tx,selected);
     const labels=await tx.find('entities',{where:{id:unique(targets.map(t=>t.subject_id))}});
     const forgottenLabels=labels.flatMap(entity=>targets.filter(t=>t.subject_id===entity.id&&typeof t.value==='string'&&[entity.name,...entity.aliases].includes(t.value)).map(t=>({id:entity.id,value:t.value as string})));
     const labelClaims=forgottenLabels.length?await tx.find('claims',{or:[{subject_id:forgottenLabels.map(label=>label.id)},{object_id:forgottenLabels.map(label=>label.id)}]}):[];
@@ -380,10 +388,10 @@ export class MemoryService {
     const fields=scope.map(({session_id,field_key})=>({session_id,field_key}));
     const sourceIds=unique([...evidence,...labelEvidence].map(e=>e.source_id as string));
     const removedIds=new Set(targets.map(c=>c.id));
-    for(const sourceId of sourceIds){
-      const rows=evidence.filter(e=>e.source_id===sourceId),labelRows=labelEvidence.filter(e=>e.source_id===sourceId);
-      const original=(rows[0]??labelRows[0]).text as string;
-      const spans=forgetSpans(rows,unique(evidence.map(e=>e.value_quote as string).filter(Boolean)));
+    for(const sourceId of unique([...sources.map(s=>s.id),...sourceIds])){
+      const scoped=sources.find(s=>s.id===sourceId),labelRows=labelEvidence.filter(e=>e.source_id===sourceId);
+      const original=(scoped?.text??labelRows[0].text) as string;
+      const spans=[...scoped?.spans??[]];
       for(const label of forgottenLabels)for(const row of labelRows){
         let offset=row.quote.indexOf(label.value);while(offset>=0){spans.push({start:row.quote_start+offset,end:row.quote_start+offset+label.value.length});offset=row.quote.indexOf(label.value,offset+label.value.length);}
       }
@@ -612,20 +620,22 @@ function forgetSpans(rows:any[],literals:string[]){
   for(const row of rows){
     if(!row.form_session_id)continue;
     for(const key of row.field_keys??[]){
-      const marker=' ['+key+']: ',original=row.text as string;
-      const index=original.indexOf(marker);
-      requireThat(index>=0,'store_integrity','Cannot locate the linked form answer for deletion.',503);
-      const start=index+marker.length;
-      const newline=original.indexOf('\n',start);
-      const end=newline<0?original.length:newline;
-      requireThat(original.indexOf(marker,start)<0,'store_integrity','Ambiguous form answer marker.',503);
-      spans.push({start,end});
+      const line=fieldLine(row.text,key);
+      requireThat(line,'store_integrity','Cannot locate the linked form answer for deletion.',503);
+      spans.push(line!);
     }
   }
   for(const literal of literals)for(const row of rows){
     let offset=row.quote.indexOf(literal);while(offset>=0){spans.push({start:row.quote_start+offset,end:row.quote_start+offset+literal.length});offset=row.quote.indexOf(literal,offset+literal.length);}
   }
   return spans;
+}
+function fieldLine(text:string,key:string){
+  const marker=' ['+key+']: ',index=text.indexOf(marker);
+  if(index<0)return; // A removed control is not serialized.
+  const start=index+marker.length,newline=text.indexOf('\n',start);
+  requireThat(text.indexOf(marker,start)<0,'store_integrity','Ambiguous form answer marker.',503);
+  return {start,end:newline<0?text.length:newline};
 }
 export function redact(text: string,spans: {start:number;end:number}[]) {
   const ordered=spans.map(s=>({start:Math.max(0,s.start),end:Math.min(text.length,s.end)})).filter(s=>s.end>s.start).sort((a,b)=>a.start-b.start);
