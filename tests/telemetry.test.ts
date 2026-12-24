@@ -1,0 +1,41 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// A stand-in Application Insights SDK that records what would be sent.
+const sent = vi.hoisted(() => ({ setup: [] as string[], exceptions: [] as any[] }));
+vi.mock('applicationinsights', () => {
+  const defaultClient = { config: {} as any, trackEvent: () => {}, trackException: (item: any) => sent.exceptions.push(item), flush: async () => {} };
+  const sdk = { defaultClient, start: () => {}, setup: (connection: string) => { sent.setup.push(connection); return { setAutoCollectConsole: () => {} }; } };
+  return { default: sdk, ...sdk };
+});
+
+const credential = { getToken: async () => ({ token: 'arm-token', expiresOnTimestamp: Date.now() + 60_000 }) };
+async function fresh() { vi.resetModules(); sent.setup = []; sent.exceptions = []; return (await import('../src/telemetry.js')).telemetry; }
+afterEach(() => vi.unstubAllGlobals());
+
+describe('telemetry', () => {
+  it('treats an empty connection string as absent and resolves one from the resource ID', async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ properties: { ConnectionString: 'InstrumentationKey=resolved' } })));
+    vi.stubGlobal('fetch', fetch);
+    const telemetry = await fresh();
+    await telemetry.start({ connectionString: '', resourceId: '/subscriptions/s/resourceGroups/g/providers/microsoft.insights/components/c', role: 'test', credential });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(sent.setup).toEqual(['InstrumentationKey=resolved']);
+  });
+
+  it('withholds exception messages and stacks when content logging is off', async () => {
+    const telemetry = await fresh();
+    await telemetry.start({ connectionString: 'InstrumentationKey=k', content: false, role: 'test', credential });
+    telemetry.exception(new SyntaxError('Unexpected token in JSON: {"text":"my private note"}'), { route: '/mcp' });
+    const { exception, properties } = sent.exceptions[0];
+    expect(exception.name).toBe('SyntaxError');
+    expect(`${exception.message}\n${exception.stack}`).not.toContain('private note');
+    expect(properties).toMatchObject({ route: '/mcp' });
+  });
+
+  it('sends exception messages when content logging is on', async () => {
+    const telemetry = await fresh();
+    await telemetry.start({ connectionString: 'InstrumentationKey=k', role: 'test', credential });
+    telemetry.exception(new Error('details'));
+    expect(sent.exceptions[0].exception.message).toBe('details');
+  });
+});

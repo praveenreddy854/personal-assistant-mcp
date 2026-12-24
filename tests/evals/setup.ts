@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { afterAll, beforeEach, vi } from 'vitest';
 import { telemetry } from '../../src/telemetry.js';
-import { suiteOf, telemetryOptions } from './setup-options.js';
+import { runMetadata, suiteOf, telemetryOptions } from './setup-options.js';
 
 // Evals use in-memory vaults only. Refuse to create any Cosmos DB client so no
 // eval (including agent scenarios that call forget) can reach a real account,
@@ -22,5 +22,5 @@ if (!blocked) throw new Error('Cosmos DB access is not blocked in this eval run;
 // Worker-side setup: service telemetry (tool calls, search stages, model calls)
 // emitted during an eval carries the run, suite and case it belongs to.
 if (process.env.EVAL_TELEMETRY !== 'false') await telemetry.start(telemetryOptions());
-beforeEach(ctx => telemetry.setBase({ run_id: process.env.EVAL_RUN_ID, profile: process.env.EVAL_PROFILE, suite: suiteOf(ctx.task.file.name), case: ctx.task.name }));
+beforeEach(ctx => telemetry.setBase({ ...runMetadata(), suite: suiteOf(ctx.task.file.name), case: ctx.task.name }));
 afterAll(() => telemetry.flush());

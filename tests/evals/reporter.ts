@@ -1,11 +1,8 @@
 import 'dotenv/config';
-import { execSync } from 'node:child_process';
 import type { Reporter, TestModule } from 'vitest/node';
 import { telemetry } from '../../src/telemetry.js';
 import type { EvalRecord } from './record.js';
-import { suiteOf, telemetryOptions } from './setup-options.js';
-
-const git = (args: string) => { try { return execSync(`git ${args}`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+import { runMetadata, suiteOf, telemetryOptions } from './setup-options.js';
 
 /** Sends one eval.case per test and one eval.run summary to Application Insights. */
 export default class EvalReporter implements Reporter {
@@ -16,8 +13,7 @@ export default class EvalReporter implements Reporter {
     await telemetry.start(telemetryOptions());
     if (!telemetry.enabled) { console.log('[eval] Application Insights is not configured; results were not sent.'); return; }
     const run = {
-      run_id: process.env.EVAL_RUN_ID, profile: process.env.EVAL_PROFILE, label: process.env.EVAL_LABEL || undefined,
-      git_sha: git('rev-parse --short HEAD'), git_branch: git('rev-parse --abbrev-ref HEAD'), git_dirty: git('status --porcelain') !== '',
+      ...runMetadata(),
       chat_deployment: process.env.AZURE_OPENAI_CHAT_DEPLOYMENT, embedding_deployment: process.env.AZURE_OPENAI_EMBEDDING_DEPLOYMENT,
       agent_deployment: process.env.AGENT_EVAL_DEPLOYMENT || process.env.AZURE_OPENAI_CHAT_DEPLOYMENT, repeat: process.env.EVAL_REPEAT
     };

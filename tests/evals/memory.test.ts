@@ -151,6 +151,19 @@ describe('regressions found in real use', () => {
     }
   });
 
+  it('flags different values whose validity overlaps, but not values in separate periods', async () => {
+    const { actor, memory, fact } = await syntheticVault();
+    await fact('I have lived in Dublin since 2020.', 'residence', 'Dublin', { valid_from: '2020-01-01' });
+    await fact('I have lived in Cork since 2021.', 'residence', 'Cork', { valid_from: '2021-01-01' });
+    expect((await memory.lookup(actor, 'residence', 2, { mode: 'fast' })).conflicts).toEqual(['Multiple values for residence. Check dates and qualifiers before use.']);
+    const later = await syntheticVault();
+    await later.fact('My office is in Oslo until 2099-01-01.', 'office', 'Oslo', { valid_to: '2099-01-01' });
+    await later.fact('My office moves to Bergen on 2099-01-01.', 'office', 'Bergen', { valid_from: '2099-01-01' });
+    const result = await later.memory.lookup(later.actor, 'office', 2, { mode: 'fast' });
+    expect(result.claims).toHaveLength(2);
+    expect(result.conflicts).toEqual([]);
+  });
+
   it("answers relative to the user's local date, not the UTC date", async () => {
     const { actor, memory, ai } = await profile();
     vi.useFakeTimers({ toFake: ['Date'] });
