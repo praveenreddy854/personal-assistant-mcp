@@ -302,7 +302,8 @@ export class MemoryService {
     for(const field of [...new Map(fields.map(f=>[fieldId(f.session_id,f.field_key),f])).values()]){
       const id=fieldId(field.session_id,field.field_key);
       for(const revision of await tx.find('form_revisions',{where:field}))await tx.remove('form_revisions',revision.id);
-      const group=(await tx.get('form_fields',id))?.field_group;
+      // Receipt replay removes an already-forgotten field again. Keep its group.
+      const group=(await tx.get('form_fields',id))?.field_group??(await tx.get('field_tombstones',id))?.field_group;
       await tx.remove('form_fields',id);await tx.put('field_tombstones',id,{...field,...(group?{field_group:group}:{})});
       const session=await tx.get('form_sessions',field.session_id);if(session)await tx.set('form_sessions',session.id,{revision:session.revision+1,checkpoint_revision:null});
     }
@@ -357,7 +358,8 @@ export class MemoryService {
       const erased=new Set(others.filter(e=>!evident({...e,value_quote:redact(e.value_quote??'',spans.get(e.source_id)!.map(s=>({start:s.start-e.value_start,end:s.end-e.value_start})))})).map(e=>e.id));
       const candidates=unique(others.filter(e=>erased.has(e.id)).map(e=>e.claim_id as string));
       const supports=candidates.length?await tx.find('claim_evidence',{where:{claim_id:candidates,relation:'supports'}}):[];
-      const dependent=candidates.filter(id=>supports.filter(e=>e.claim_id===id).every(e=>erased.has(e.id)));
+      // Evidence redacted by an earlier forget is no longer support either.
+      const dependent=candidates.filter(id=>!supports.some(e=>e.claim_id===id&&!erased.has(e.id)&&evident(e)));
       if(!dependent.length)return {targets,evidence,fields:await this.forgetFields(tx,targets,evidence)};
       targets=[...targets,...await tx.find('claims',{where:{id:dependent}})];
     }
