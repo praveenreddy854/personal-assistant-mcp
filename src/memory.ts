@@ -28,7 +28,9 @@ function searchStage(method:string,start:number,question:string,hits:{claim:any;
     content:{question,candidates:top.map((h,rank)=>({rank:rank+1,id:h.claim.id,score:h.score,subject_id:h.claim.subject_id,predicate:h.claim.predicate,value:h.claim.value,qualifiers:h.claim.qualifiers,status:h.claim.status}))}});
 }
 /** A redacted quote or value is no longer evidence. */
-const evident=(e:any)=>e.relation==='supports'&&[e.quote,e.value_quote??e.quote].every(q=>typeof q==='string'&&q.replaceAll('[forgotten]','').trim());
+// A partly redacted value ("[forgotten] and Ibuprofen") no longer supports the whole claim.
+const evident=(e:any)=>{const value=e.value_quote??e.quote;
+  return e.relation==='supports'&&typeof e.quote==='string'&&e.quote.replaceAll('[forgotten]','').trim()!==''&&typeof value==='string'&&value.trim()!==''&&!value.includes('[forgotten]');};
 const forgetHash=(fields:unknown,claims:any[])=>hash([fields,claims.map(c=>c.id).sort()]);
 
 /** One write step of remember/form ingest: counts and outcome always; source text and extraction when content telemetry is on. */

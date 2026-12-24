@@ -287,3 +287,23 @@ it('makes a forget approval stale if a draft field is added or changed after pre
   expect(await rows(f,'form_revisions')).toHaveLength(0);
   expect(JSON.stringify(await rows(f,'deletion_receipts'))).not.toContain('DOB');
 });
+it('keeps the captured leaf label through an agent update, so forgetting still finds the field',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'date_of_birth',value:'May 12',quote:'Birthday May 12',value_quote:'May 12'}]));
+  const saved=await f.memory.remember(f.actor,'Birthday May 12',context,randomUUID()) as any;
+  // A long legend truncates the combined label before the field name.
+  const session=await paired(),label='Applicant personal details for the household enrolment section, part one…';
+  await f.forms.capture(session.capture_token,{events:[{...event('05-12',1,label),leaf_label:'Date of birth'}]});
+  await f.forms.captureFromAgent(f.actor,session.session_id,{events:[{...event('05-13',2,label),origin:'agent'}]});
+  const proposal=await f.memory.proposeForget(f.actor,saved.claim_ids,'Forget birthday') as any;
+  expect(proposal.preview.fields_including_revisions).toMatchObject([{field_key:event('').field_key}]);
+});
+it('forgets a claim whose value quote is only partly redacted',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[
+    {predicate:'medication',value:'Aspirin',quote:'I take Aspirin and Ibuprofen.',value_quote:'Aspirin'},
+    {predicate:'medications',value:['Aspirin','Ibuprofen'],quote:'I take Aspirin and Ibuprofen.',value_quote:'Aspirin and Ibuprofen'}]));
+  const [aspirin,both]=(await f.memory.remember(f.actor,'I take Aspirin and Ibuprofen.',context,randomUUID()) as any).claim_ids;
+  const proposal=await f.memory.proposeForget(f.actor,[aspirin],'Forget Aspirin') as any;
+  expect(proposal.preview.claims).toEqual(expect.arrayContaining([expect.objectContaining({id:both,loses_only_support:true})]));
+  await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget Aspirin');
+  expect(await rows(f,'claims')).toEqual([]);
+});

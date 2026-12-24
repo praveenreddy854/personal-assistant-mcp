@@ -67,7 +67,7 @@ export class FormService {
       // Every accepted event creates a deletable revision, even for an unchanged value.
       // Exact retries returned above do not invalidate a reviewed scope.
       revision++;
-      await tx.put('form_fields',id,{session_id:session.id,field_key:event.field_key,field_group:event.field_group??old?.field_group,label:event.label,leaf_label:event.leaf_label,removed:Boolean(event.removed),value:event.value,display:event.display,input_type:event.input_type,page_path:event.page_path,origin:event.origin,clocks:{...old?.clocks,[event.device_id]:event.sequence},revision,observed_at:event.observed_at});
+      await tx.put('form_fields',id,{session_id:session.id,field_key:event.field_key,field_group:event.field_group??old?.field_group,label:event.label,leaf_label:event.leaf_label??old?.leaf_label,removed:Boolean(event.removed),value:event.value,display:event.display,input_type:event.input_type,page_path:event.page_path,origin:event.origin,clocks:{...old?.clocks,[event.device_id]:event.sequence},revision,observed_at:event.observed_at});
       await tx.put('form_revisions',event.event_id,{session_id:session.id,field_key:event.field_key,event_id:event.event_id,device_id:event.device_id,sequence:event.sequence,removed:Boolean(event.removed),value:event.value,display:event.display,origin:event.origin,observed_at:event.observed_at});accepted++;
     }
     await tx.set('form_sessions',session.id,{revision,...(revision!==session.revision?{checkpoint_revision:null}:{})});
