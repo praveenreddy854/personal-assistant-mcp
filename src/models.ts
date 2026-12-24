@@ -56,6 +56,7 @@ export const FieldSchema = z.object({
   event_id: z.uuid(), device_id: z.uuid(), sequence: z.number().int().nonnegative(),
   field_key: z.string().regex(/^(?:[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i,'Use an opaque UUID or SHA-256 field key, never a field value'), label: z.string().max(500),
   leaf_label: z.string().max(500).optional(), removed: z.boolean().optional(),
+  field_group: z.string().regex(/^[0-9a-f]{64}$/i).optional(),
   value: z.json(), display: z.string().max(1000).optional(),
   input_type: z.string().max(80).refine(v=>!/^(password|hidden|file|one-time-code|current-password|new-password|cc-.*)$/i.test(v),'Unsupported capture type'),
   observed_at: z.iso.datetime({ offset: true }),

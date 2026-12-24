@@ -41,10 +41,11 @@ async function tick(){
     const status=await api(state,'/api/capture/status');
     if((await binding())?.bindingId!==state.bindingId)return;
     if(status.forgotten_field_keys?.length){
-      const removed=new Set(status.forgotten_field_keys);
-      await locked(async()=>{await chrome.storage.local.set({pending:(await queue()).filter(item=>!belongsTo(item,state)||!removed.has(item.event.field_key))});});
+      const removed=new Set(status.forgotten_field_keys),groups=new Set(status.forgotten_field_groups??[]);
+      // The server rejects every answer in a forgotten group. Removals are still accepted.
+      await locked(async()=>{await chrome.storage.local.set({pending:(await queue()).filter(item=>!belongsTo(item,state)||!(removed.has(item.event.field_key)||(!item.event.removed&&groups.has(item.event.field_group))))});});
       const frameIds=await frames(state);
-      if(frameIds.length)await chrome.scripting.executeScript({target:{tabId:state.tabId,frameIds},func:(id,keys)=>globalThis.__personalMemoryForgetFields?.(id,keys),args:[state.bindingId,status.forgotten_field_keys]});
+      if(frameIds.length)await chrome.scripting.executeScript({target:{tabId:state.tabId,frameIds},func:(id,keys,groups)=>globalThis.__personalMemoryForgetFields?.(id,keys,groups),args:[state.bindingId,status.forgotten_field_keys,status.forgotten_field_groups??[]]});
     }
     await flush();
     if(status.snapshot_challenge){
