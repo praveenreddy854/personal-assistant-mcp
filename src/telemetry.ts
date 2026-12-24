@@ -52,6 +52,8 @@ export const telemetry={
   setBase(props:Record<string,unknown>){base=Object.fromEntries(Object.entries(props).filter(([,v])=>v!==undefined).map(([k,v])=>[k,text(v)]));},
   listen(fn:(item:TelemetryItem)=>void){listeners.add(fn);return ()=>void listeners.delete(fn);},
   event(name:string,data:Data={}){
+    // Unconfigured and unobserved: skip serializing tool results and memory content.
+    if(!client&&!listeners.size)return;
     const properties:Record<string,string>={...base};
     for(const [key,value] of Object.entries(data.props??{}))if(value!==undefined&&value!==null)properties[key]=text(value).slice(0,chunk);
     if(sendContent&&data.content!==undefined){

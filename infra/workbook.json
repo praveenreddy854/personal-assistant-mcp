@@ -1595,7 +1595,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "customEvents\n| where name == 'ai.call' and cloud_RoleName == '{Role}'\n| extend call_kind = tostring(customDimensions.kind), ok = tostring(customDimensions.ok) == 'true', ms = todouble(customMeasurements.duration_ms)\n| summarize prompt = sum(todouble(customMeasurements.prompt_tokens)), completion = sum(todouble(customMeasurements.completion_tokens)),\n    reasoning = sum(todouble(customMeasurements.reasoning_tokens)) by call_kind\n| order by prompt desc",
+              "query": "customEvents\n| where name == 'ai.call' and cloud_RoleName == '{Role}'\n| extend call_kind = tostring(customDimensions.kind), ok = tostring(customDimensions.ok) == 'true', ms = todouble(customMeasurements.duration_ms)\n| summarize prompt = sum(todouble(customMeasurements.prompt_tokens)), completion = sum(todouble(customMeasurements.completion_tokens)),\n    reasoning = sum(todouble(customMeasurements.reasoning_tokens)) by call_kind\n// completion_tokens already include reasoning; show the visible answer and the reasoning as separate stacked parts.\n| extend answer = completion - coalesce(reasoning, 0.0)\n| project call_kind, prompt, answer, reasoning\n| order by prompt desc",
               "size": 0,
               "title": "Tokens by model call type",
               "queryType": 0,
@@ -1607,7 +1607,7 @@
                 "xAxis": "call_kind",
                 "yAxis": [
                   "prompt",
-                  "completion",
+                  "answer",
                   "reasoning"
                 ],
                 "showLegend": true

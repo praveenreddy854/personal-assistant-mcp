@@ -143,6 +143,15 @@ it('answers birthday wordings from the view, including abbreviations and filler 
   expect(slow).not.toHaveBeenCalled();
 });
 
+it('does not answer from a value alone when the predicate is only filler words',async()=>{
+  const {actor,self,ai,memory,lookup}=fixture();
+  ai.extractions.push(extraction(self,[{predicate:'use',value:'Rust',quote:'Rust',value_quote:'Rust'}]));
+  await memory.remember(actor,'Rust',context,randomUUID());
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({answer:'semantic'} as any);
+  expect(await lookup('Rust')).toMatchObject({answer:'semantic'});
+  expect(slow).toHaveBeenCalledOnce();
+});
+
 it('does not infer laptop use from an inquiry, but still finds the question on request',async()=>{
   const {actor,self,ai,memory,lookup}=fixture();
   const save=async(predicate:string,value:string)=>{
