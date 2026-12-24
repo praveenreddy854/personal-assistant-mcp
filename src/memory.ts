@@ -492,14 +492,12 @@ export class MemoryService {
       if(!claims.every(c=>evidence.some(e=>e.claim_id===c.id&&e.relation==='supports'&&e.quote?.trim()))){miss='missing_evidence';return;}
       const conflicts:string[]=[];
       const lines=claims.map(c=>summaries.get(c.id)??describe(c,entities.find(e=>e.id===c.object_id)?.name));
-      // A slot is one predicate with the same qualifiers and validity. List items that
-      // differ by qualifier (medication 1 and 2, the date for each medicine) are not conflicts.
-      const slots=new Map<string,{predicate:string;values:Set<string>}>();
-      for(const c of claims.filter(c=>c.status==='active')){
-        const key=json([c.predicate,c.qualifiers??{},c.valid_from,c.valid_to]),slot=slots.get(key)??{predicate:c.predicate,values:new Set<string>()};
-        slot.values.add(json(c.value??c.object_id));slots.set(key,slot);
-      }
-      for(const p of unique([...slots.values()].filter(s=>s.values.size>1).map(s=>s.predicate)))conflicts.push(`Multiple values for ${p}. Check dates and qualifiers before use.`);
+      // Values conflict when they share a predicate and qualifiers and their validity periods
+      // overlap. List items that differ by qualifier (medication 1 and 2) or by period do not.
+      const active=claims.filter(c=>c.status==='active'),slot=(c:typeof active[number])=>json([c.predicate,c.qualifiers??{}]);
+      const overlap=(a:typeof active[number],b:typeof active[number])=>(!a.valid_from||!b.valid_to||a.valid_from<b.valid_to)&&(!b.valid_from||!a.valid_to||b.valid_from<a.valid_to);
+      const clashing=active.filter((a,i)=>active.some((b,j)=>j>i&&slot(a)===slot(b)&&json(a.value??a.object_id)!==json(b.value??b.object_id)&&overlap(a,b)));
+      for(const p of unique(clashing.map(c=>c.predicate)))conflicts.push(`Multiple values for ${p}. Check dates and qualifiers before use.`);
       return {mode:'fast',level,subject_id:subject,revision:tx.revision,topics:directory,
         answer:directory?directory.map(t=>`${t.domain} (${t.count}): ${t.predicates.join(', ')}`).join('\n'):lines.join('\n'),
         used_claim_ids:ids,claims,evidence,entities,truncated,missing_information:[],conflicts,

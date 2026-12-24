@@ -38,7 +38,7 @@ export const telemetry={
     if(client||(!options.connectionString&&!options.resourceId))return false;
     const credential=options.credential??new DefaultAzureCredential();
     const entra=!options.connectionString||/Authorization=AAD/i.test(options.authentication??'');
-    const connectionString=options.connectionString??await lookupConnectionString(options.resourceId!,credential);
+    const connectionString=options.connectionString||await lookupConnectionString(options.resourceId!,credential);
     process.env.OTEL_SERVICE_NAME??=options.role;
     // CommonJS package: Node exposes module.exports as default; some loaders return it directly.
     const loaded:any=await import('applicationinsights'),insights=typeof loaded.default?.setup==='function'?loaded.default:loaded;
@@ -66,7 +66,9 @@ export const telemetry={
     client?.trackEvent(item);
   },
   exception(error:unknown,props:Record<string,unknown>={}){
-    const exception=error instanceof Error?error:new Error(String(error));
+    let exception=error instanceof Error?error:new Error(String(error));
+    // Messages can quote request content (e.g. a JSON parse error); keep only the type when content is off.
+    if(!sendContent){const name=exception.name;exception=new Error('Message withheld (TELEMETRY_CONTENT=false).');exception.name=name;exception.stack=`${name}: ${exception.message}`;}
     client?.trackException({exception,properties:{...base,...Object.fromEntries(Object.entries(props).map(([k,v])=>[k,text(v)]))}});
   },
   async flush(){await client?.flush();}
