@@ -3,6 +3,7 @@ import type { Database } from '../src/db.js';
 import { randomUUID } from 'node:crypto';
 import { context,extraction,fixture,setupDatabase,rows } from './helpers.js';
 import type { Field } from '../src/models.js';
+import { ReceiptSchema,reapplyDeletionReceipt } from '../src/restore.js';
 let admin:Database,f:Awaited<ReturnType<typeof fixture>>;
 beforeAll(async()=>{admin=await setupDatabase();});afterAll(async()=>{await admin.close();});
 beforeEach(async()=>{f=await fixture(admin);});afterEach(async()=>{await f.db.close();});
@@ -137,6 +138,39 @@ it('rejects every new key of a forgotten repeated-field group, but still accepts
   expect((await f.forms.get(f.actor,session.session_id)).fields).toEqual([]);
 });
 
+it('forgets a claim when its remaining support is erased in a second form',async()=>{
+  const conditions=async(value:string,claims:any[])=>{
+    const session=await paired(),key=randomUUID();
+    await f.forms.capture(session.capture_token,{events:[event(value,1,'Conditions'),{...event('English',2,'Language'),field_key:randomUUID()}]});
+    await f.forms.finalize(f.actor,session.session_id,context,key);
+    await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+    f.ai.extractions.push(extraction(f.vault,[...claims.map(c=>({quote:value,value_quote:c.value,...c})),{predicate:'language',value:'English',quote:'English',value_quote:'English'}]));
+    return (await f.forms.finalize(f.actor,session.session_id,context,key) as any).claim_ids as string[];
+  };
+  const [asthma]=await conditions('asthma, diabetes',[{predicate:'respiratory_condition',value:'asthma'},{predicate:'condition',value:'diabetes'}]);
+  const [diabetes,eczema]=await conditions('diabetes, eczema',[{predicate:'condition',value:'diabetes'},{predicate:'skin_condition',value:'eczema'}]);
+  const first=await f.memory.proposeForget(f.actor,[asthma!],'Forget asthma') as any;
+  expect(first.preview.claims.map((c:any)=>c.value)).toEqual(['asthma']);
+  await f.memory.decide(f.actor,first.proposal_id,'approve','Forget asthma');
+  const second=await f.memory.proposeForget(f.actor,[eczema!],'Forget eczema') as any;
+  expect(second.preview.claims).toEqual(expect.arrayContaining([expect.objectContaining({id:diabetes,loses_only_support:true})]));
+  await f.memory.decide(f.actor,second.proposal_id,'approve','Forget eczema');
+  expect((await rows(f,'claims')).map(c=>c.value)).toEqual(['English']);
+});
+it('keeps a forgotten row group through agent updates and receipt replay',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'medication',value:'Aspirin',quote:'Aspirin',value_quote:'Aspirin'}]));
+  const saved=await f.memory.remember(f.actor,'Aspirin',context,randomUUID()) as any;
+  const session=await paired(),group='b'.repeat(64),captured={...event('Aspirin',1,'Medication'),field_group:group};
+  await f.forms.capture(session.capture_token,{events:[captured]});
+  // An agent correction reuses the captured key without the browser-only group.
+  await f.forms.captureFromAgent(f.actor,session.session_id,{events:[{...event('Aspirin 81 mg',2,'Medication'),origin:'agent'}]});
+  const pending=await f.memory.proposeForget(f.actor,saved.claim_ids,'Forget medication');
+  const result=await f.memory.decide(f.actor,pending.proposal_id,'approve','Forget medication') as any;
+  const tombstones=async()=>(await rows(f,'field_tombstones')).map(t=>t.field_group);
+  expect(await tombstones()).toEqual([group]);
+  await reapplyDeletionReceipt(f.db,ReceiptSchema.parse((await rows(f,'deletion_receipts',{where:{id:result.receipt_id}}))[0]));
+  expect(await tombstones()).toEqual([group]);
+});
 it('supports re-pairing an unfinished form and revokes the previous capture token',async()=>{
   const session=await paired(),again=await f.forms.pairAgain(f.actor,session.session_id);
   const pair=await f.forms.pair(again.pairing_code,'https://forms.example');
