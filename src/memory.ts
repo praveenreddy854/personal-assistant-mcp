@@ -84,7 +84,7 @@ export class MemoryService {
           corrections:changes('correction'),transitions:changes('transition'),retractions:changes('retraction'),context_claims:snapshot.claims.length},
         {text:source.text,extraction});
       if(extraction.clarification){
-        const result={status:'needs_clarification',question:extraction.clarification};
+        const result={status:'needs_clarification',question:extraction.clarification};step='commit';
         await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);requireThat(row&&!row.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);await tx.set('operations',key,{result,lease_until:null});});
         writeStage('result',begun,{source_kind:source.kind,outcome:result.status});return result;
       }

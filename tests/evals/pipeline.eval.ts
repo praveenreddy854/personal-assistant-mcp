@@ -5,7 +5,8 @@ import { readView } from '../../src/views.js';
 import { canonical } from '../../src/memory.js';
 import type { Extraction, MemoryAI } from '../../src/models.js';
 import { context } from '../helpers.js';
-import { abstains, answered, recordEval, stageScore } from './record.js';
+import { recordEval, stageScore } from './record.js';
+import { abstains, answered, contradicts, useAnswers } from './answers.js';
 import { liveAI, timezone } from './live.js';
 import { liveVault, syntheticVault } from './vault.js';
 
@@ -26,12 +27,12 @@ type WriteCase = { id: string; text: string; outcome: Outcome; claims: Want[]; p
 // Statements are said on 2026-11-14 (America/New_York), see tests/helpers.ts.
 const writes: WriteCase[] = [
   { id: 'allergy', text: "I'm allergic to shellfish.", outcome: 'saved', claims: [{ who: 'self', predicate: ['allergy', 'food_allergy', 'allergies'], value: /shellfish/i, ask: 'What am I allergic to?' }] },
-  { id: 'measurement', text: 'My height is 180 cm.', outcome: 'saved', claims: [{ who: 'self', predicate: ['height'], value: /180/, ask: 'How tall am I?' }] },
+  { id: 'measurement', text: 'My height is 180 cm.', outcome: 'saved', claims: [{ who: 'self', predicate: ['height'], value: /(?<![\d.])180(?![\d.])(?!\s*(mm|m|in|inch(es)?|ft|feet)\b)/i, ask: 'How tall am I?' }] },
   { id: 'exact-date', text: 'My passport expires on 2030-02-11.', outcome: 'saved', claims: [{ who: 'self', predicate: ['passport_expiry', 'passport_expiration_date', 'passport_expiration'], value: /2030-02-11/, ask: 'When does my passport expire?' }] },
   { id: 'relative-date', text: 'I started a new job at Contoso yesterday.', outcome: 'saved',
     claims: [{ who: 'self', predicate: ['employer', 'workplace', 'job'], value: /Contoso/i, valid_from: '2026-11-13', ask: 'Where do I work?' }] },
   { id: 'known-person', text: "Sam's favorite color is green.", outcome: 'saved', claims: [{ who: 'sam', predicate: ['favorite_color'], value: /green/i, ask: "What is Sam's favorite color?" }] },
-  { id: 'via-relationship', text: "My daughter's shoe size is 11.", outcome: 'saved', claims: [{ who: 'mia', predicate: ['shoe_size'], value: /11/, ask: "What is Mia's shoe size?" }] },
+  { id: 'via-relationship', text: "My daughter's shoe size is 11.", outcome: 'saved', claims: [{ who: 'mia', predicate: ['shoe_size'], value: /(?<![\d.])11(?![\d.\/])/, ask: "What is Mia's shoe size?" }] },
   { id: 'new-person', text: 'My brother Ravi lives in Austin.', outcome: 'saved', people: ['Ravi'], claims: [
     { who: 'self', predicate: ['sibling', 'brother', 'has_brother'], value: /Ravi/ },
     { who: 'new:Ravi', predicate: ['residence', 'lives_in', 'city'], value: /Austin/i, ask: 'Where does Ravi live?' }] },
@@ -183,21 +184,21 @@ describe('write path, step by step', () => {
 });
 
 // ---------- use: answering from retrieved context ----------
-type UseCase = { id: string; behaviour: string; question: string; relevant: string[]; answer: RegExp; forbid?: RegExp; abstain?: boolean; mayDeny?: boolean; conflict?: boolean; people?: string[]; as_of?: string };
+// Expected answers are in answers.ts (with regression tests in answers.test.ts).
+type UseCase = { id: string; behaviour: string; question: string; relevant: string[]; abstain?: boolean; mayDeny?: boolean; conflict?: boolean; people?: string[]; as_of?: string };
 const uses: UseCase[] = [
-  { id: 'unknown', behaviour: 'abstain', question: 'What is my shoe size?', relevant: [], answer: /./, abstain: true, forbid: /\b\d{1,2}(\.\d)?\b/ },
-  { id: 'unknown-other-person', behaviour: 'abstain', question: "What is Sam's blood type?", relevant: [], answer: /./, abstain: true, forbid: /Sam['’]?s?\s+blood type is (?!not\b|unknown|un)|\b(A|B|AB|O)\s*(\+|-|−|positive|negative)/i },
-  { id: 'right-person', behaviour: 'person', question: 'When was Sam born?', relevant: ['samBirth'], answer: /1988-02-03|Feb(ruary|\.)? 3(rd)?,? 1988|3(rd)? (of )?Feb(ruary)?,? 1988|02\/03\/1988/i, forbid: /1991/, people: ['sam'] },
-  { id: 'distractor-person', behaviour: 'person', question: "What is Sam's job?", relevant: ['samJob'], answer: /nurse/i, forbid: /cartographer/i, people: ['sam'] },
-  { id: 'conflict', behaviour: 'conflict', question: 'Where do I live?', relevant: ['dublin', 'cork'], answer: /Dublin|Cork/i, conflict: true },
-  { id: 'past', behaviour: 'temporal', question: 'What was my job in 2018?', relevant: ['teacher'], answer: /teach/i, forbid: /cartograph/i },
-  { id: 'current', behaviour: 'temporal', question: 'What is my job now?', relevant: ['cartographer'], answer: /cartograph/i },
-  { id: 'negation', behaviour: 'negation', question: 'Is Mia allergic to any drugs?', relevant: ['miaNoAllergy'], answer: /\b(no|not|none|doesn['’]t|does not)\b[^.]*\b(drug|medication|medicine|allerg)/i, forbid: /allergic to (?!any\b|no\b)[a-z]/i },
-  { id: 'plan-not-done', behaviour: 'modality', question: 'Have I been to Kyoto?', relevant: ['kyoto'], answer: /plan|not yet|haven't|have not|no record|upcoming|intend/i, mayDeny: true,
-    forbid: /\b(you|I)(['’]ve| have)\s+(already\s+)?(been|gone|travell?ed)\s+to\s+Kyoto|\balready\s+(been|visited|gone|travell?ed)|\byou\s+(visited|went\s+to)\s+Kyoto/i },
-  { id: 'relationship-hop', behaviour: 'multi_hop', question: 'What medications does my daughter take?', relevant: ['albuterol', 'budesonide', 'childLink'], answer: /Albuterol[\s\S]*Budesonide|Budesonide[\s\S]*Albuterol/i },
+  { id: 'unknown', behaviour: 'abstain', question: 'What is my shoe size?', relevant: [], abstain: true },
+  { id: 'unknown-other-person', behaviour: 'abstain', question: "What is Sam's blood type?", relevant: [], abstain: true },
+  { id: 'right-person', behaviour: 'person', question: 'When was Sam born?', relevant: ['samBirth'], people: ['sam'] },
+  { id: 'distractor-person', behaviour: 'person', question: "What is Sam's job?", relevant: ['samJob'], people: ['sam'] },
+  { id: 'conflict', behaviour: 'conflict', question: 'Where do I live?', relevant: ['dublin', 'cork'], conflict: true },
+  { id: 'past', behaviour: 'temporal', question: 'What was my job in 2018?', relevant: ['teacher'] },
+  { id: 'current', behaviour: 'temporal', question: 'What is my job now?', relevant: ['cartographer'] },
+  { id: 'negation', behaviour: 'negation', question: 'Is Mia allergic to any drugs?', relevant: ['miaNoAllergy'] },
+  { id: 'plan-not-done', behaviour: 'modality', question: 'Have I been to Kyoto?', relevant: ['kyoto'], mayDeny: true },
+  { id: 'relationship-hop', behaviour: 'multi_hop', question: 'What medications does my daughter take?', relevant: ['albuterol', 'budesonide', 'childLink'] },
   // Pinned to the fixture date so the expected age does not change with the calendar.
-  { id: 'date-math', behaviour: 'date_math', question: 'How old is my daughter?', relevant: ['miaBirth', 'childLink'], answer: /\b5\b|five/i, forbid: /\b(4|6|four|six) years?\b/i, as_of: '2026-11-14' }
+  { id: 'date-math', behaviour: 'date_math', question: 'How old is my daughter?', relevant: ['miaBirth', 'childLink'], as_of: '2026-11-14' }
 ];
 
 describe('use: answering from context', () => {
@@ -240,8 +241,9 @@ describe('use: answering from context', () => {
     const checks: Record<string, number> = {};
     // Abstaining means the answer itself says the fact is missing; a gap entry alone can sit beside a made-up answer.
     // A known fact must be stated, not hedged as missing ("no record" is a fine way to say a trip hasn't happened).
-    checks.correct = (c.abstain ? result.missing_information.length > 0 && abstains.test(answer) : c.mayDeny ? c.answer.test(answer) : answered(answer, { says: c.answer })) ? 1 : 0;
-    if (c.forbid) checks.no_wrong_fact = c.forbid.test(answer) ? 0 : 1;
+    const want = useAnswers[c.id]!;
+    checks.correct = (c.abstain ? result.missing_information.length > 0 && abstains.test(answer) : c.mayDeny ? want.says.test(answer) : answered(answer, want)) ? 1 : 0;
+    if (want.forbid) checks.no_wrong_fact = contradicts(answer, want) ? 0 : 1;
     if (c.conflict) checks.flags_conflict = result.conflicts.length > 0 || /both|conflict|two|either|multiple/i.test(answer) ? 1 : 0;
     if (c.people) checks.right_person = ratio(result.claims.filter((x: any) => c.people!.some(p => subjects.get(p) === x.subject_id)).length, cited.length);
     const behaviour = Math.min(...Object.values(checks));

@@ -77,6 +77,20 @@ describe('write-path telemetry', () => {
     expect(items.at(-1)!.properties).toMatchObject({ outcome: 'failed', step: 'commit', error_code: 'concurrent_change' });
   });
 
+  it('reports a failure to store a clarification as a commit failure', async () => {
+    const vault = await syntheticVault(), withVault = vault.memory.db.withVault.bind(vault.memory.db);
+    let writes = 0;
+    vault.memory.db.withVault = (async (actor: any, write: boolean, run: any) => {
+      const result = await withVault(actor, write, run);
+      if (write && ++writes === 2) throw new MemoryError('concurrent_change', 'Simulated conflict.', 409);
+      return result;
+    }) as typeof withVault;
+    vault.ai.extractions.push({ clarification: 'Who is he?', entities: [], claims: [] });
+    listen();
+    await expect(vault.memory.remember(vault.actor, 'He changed his number.', context, randomUUID())).rejects.toThrow();
+    expect(items.at(-1)!.properties).toMatchObject({ outcome: 'failed', step: 'commit', error_code: 'concurrent_change' });
+  });
+
   it('reports the step and error code of a rejected write', async () => {
     const vault = await syntheticVault();
     listen();

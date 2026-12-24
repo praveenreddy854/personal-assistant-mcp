@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { telemetry, type TelemetryItem } from '../../src/telemetry.js';
-import { answered, recordEval, stageScore, type Expected } from './record.js';
+import { recordEval, stageScore } from './record.js';
+import { answered, retrievalAnswers as answers } from './answers.js';
 import { liveAI, timezone } from './live.js';
 import { liveVault } from './vault.js';
 
@@ -68,22 +69,6 @@ const cases: Case[] = [
   { id: 'miaAge', question: 'How old is my daughter?', who: 'mia', relevant: ['miaBirth'] },
   { id: 'spouse', question: 'Who is my spouse?', who: 'self', relevant: ['spouseLink'] }
 ];
-// What a correct answer must say, per question (checked against the answer model's text).
-// Dates must be complete, polarity must match, and an answer that also claims the opposite or abstains fails.
-const answers: Record<string, Expected> = {
-  birth: { says: /1991-05-21|May 21(st)?,? 1991|21(st)? May,? 1991|05\/21\/1991/i },
-  residence: { says: /Dublin/i }, work: { says: /cartograph/i }, allergy: { says: /peanut/i },
-  blood: { says: /\bO\s*(neg|-|−)/i, forbid: /\b(A|B|AB)\s*(\+|-|pos|neg)|\bO\s*(\+|pos)/i }, car: { says: /Subaru|Outback/i },
-  passport: { says: /2029-08-14|August 14(th)?,? 2029|14(th)? August,? 2029|08\/14\/2029/i },
-  travel: { says: /Kyoto/i }, languages: { says: /Bengali/i }, doctor: { says: /Okafor/i },
-  meat: { says: /vegetarian|\b(no|don['’]t|do not)\b/i, forbid: /\byes\b|\byou eat meat\b/i }, fitness: { says: /run/i },
-  samBirthday: { says: /1988-02-03|Feb(ruary|\.)? 3(rd)?\b|\b3(rd)? (of )?Feb(ruary)?\b|02\/03/i, forbid: /1991/ },
-  samJob: { says: /nurse/i }, samMedicine: { says: /penicillin/i, forbid: /\b(isn['’]t|is not|not)\s+allergic|\bno (known )?(drug|medication|medicine) allerg/i },
-  miaMeds: { says: /Albuterol[\s\S]*Budesonide|Budesonide[\s\S]*Albuterol/i }, miaInhaler: { says: /Budesonide/i },
-  miaDrugAllergy: { says: /\b(no|not|none|doesn['’]t|does not)\b[^.]*\b(drug|medication|medicine|allerg)/i, forbid: /allergic to (?!any\b|no\b)[a-z]/i },
-  miaSchool: { says: /Maple Leaf/i }, miaDoctor: { says: /Chen/i }, miaAge: { says: /\b5\b|five/i, forbid: /\b(4|6|four|six) years?\b/i }, spouse: { says: /Sam/ }
-};
-
 const methods = ['fast', 'keywords', 'auto', 'recall.keyword', 'recall.semantic', 'recall.fused', 'recall.context', 'answer'] as const;
 type Method = typeof methods[number];
 type Score = { hit_at_1: number; recall_at_5: number; recall_at_10: number; mrr: number; recall_all: number; precision: number; returned: number; latency_ms: number };
