@@ -15,7 +15,7 @@ import { memberActor } from '../dist/db.js';
 const dir = await mkdtemp(join(tmpdir(), 'memory-native-'));
 const env = { PATH: process.env.PATH, HOME: dir, CI: 'true',
   COPILOT_HOME: join(dir, '.copilot'), COPILOT_AUTO_UPDATE: 'false', COPILOT_OFFLINE: 'true' };
-const config = loadConfig({ PUBLIC_URL: 'https://memory.example', AUTH_MODE: 'token',
+const config = loadConfig({ PUBLIC_URL: 'https://memory.example', AUTH_MODE: 'token', SERVING_ENABLED: 'true',
   COSMOS_ENDPOINT: 'https://memory.documents.azure.com/' });
 let token = randomUUID();
 const methods = new Set();

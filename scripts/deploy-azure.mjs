@@ -22,7 +22,7 @@ Options:
   --dry-run              Print the commands; execute nothing and reveal no parameter values
 
 Full provisioning starts with serving paused. Azure model deployments must already
-exist; configure Google federation before enabling serving. See docs/deployment.md.`;
+exist. Configure member tokens or OIDC before enabling serving. See docs/deployment.md.`;
 
 export function parseOptions(argv){
   const values=new Set(['resource-group','parameters','subscription','location','function-app','cosmos-endpoint']);
@@ -123,7 +123,7 @@ export async function deploy(argv,{runner=defaultRunner,env=process.env,log=cons
   if(!o['dry-run'])await verifyArchive(archive);
   az(['functionapp','deployment','source','config-zip','--resource-group',o['resource-group'],'--name',app,'--src',archive,'--build-remote','false','--output','none']);
   if(o['enable-serving'])az(['functionapp','config','appsettings','set','--resource-group',o['resource-group'],'--name',app,'--settings','SERVING_ENABLED=true','--output','none']);
-  const serving=o['enable-serving']?'enabled':o['code-only']?'unchanged':'paused until Cosmos and OAuth configuration are ready';
+  const serving=o['enable-serving']?'enabled':o['code-only']?'unchanged':'paused until Cosmos and authentication are ready';
   log(`${o['dry-run']?'Planned':'Published'} MCP: ${mcp}\nMemory serving: ${serving}`);
   return {functionApp:app,mcpUrl:mcp,cosmosEndpoint:endpoint,serving};
 }

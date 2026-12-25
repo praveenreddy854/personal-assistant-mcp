@@ -8,7 +8,7 @@ The domain is a graph of entities and evidence-backed claims. Family, health, ed
 
 - **Remember:** preserve the source, interpret it in the service, and save supported new facts. Uncertain identity or meaning returns a clarification request.
 - **Change:** corrections, replacements, and retractions produce a concrete proposal. A fully specified direct user instruction counts as approval; otherwise the agent shows the preview and asks. Approval expires after 15 minutes and is bound to the owner, client, and vault revision.
-- **Recall:** combine keyword search, vectors, and bounded graph traversal; return an answer, source quotations, exact claims, dates, conflicts, and gaps. L0 is an overview, L1 domain context, and L2 detailed records. All are views over the same evidence.
+- **Recall** uses materialized views for straightforward personal lookups. Other questions use keyword search, vectors, graph traversal and a model-generated answer. Both paths return claims and evidence.
 - **Forms:** persist draft field revisions immediately. When you say the answers are final, obtain a fresh browser snapshot and promote supported facts. Changes to existing facts still require approval. Finalization never submits a form.
 - **Forget:** remove selected claim lineages, including corrected versions and their known source representations. Purge linked form revisions and prevent queued events or old MCP retries from restoring them. `discard_form` also removes an entire draft/final form and facts that have no other evidence.
 
@@ -24,7 +24,7 @@ npm run db:start
 cp .env.example .env
 ```
 
-In `.env`, set an unpredictable local `DEV_TOKEN`, your Azure OpenAI endpoint, and the names of deployed chat and embedding models. The chat deployment must support structured JSON-schema output; the embedding deployment must support 1536 dimensions. Set `AZURE_OPENAI_API_KEY` locally, or use Azure credentials supported by `DefaultAzureCredential`. Production uses the Function App’s managed identity.
+The server defaults to `AUTH_MODE=token` and `SERVING_ENABLED=false`. To run the single-user emulator example below, set `AUTH_MODE=development` and `SERVING_ENABLED=true` in `.env`. Set an unpredictable local `DEV_TOKEN`, your Azure OpenAI endpoint, and the names of deployed chat and embedding models. The chat deployment must support structured JSON-schema output; the embedding deployment must support 1536 dimensions. Set `AZURE_OPENAI_API_KEY` locally, or use Azure credentials supported by `DefaultAzureCredential`. Production uses the Function App’s managed identity.
 
 ```sh
 npm run db:initialize
@@ -38,7 +38,7 @@ Copy `examples/vscode.local.mcp.json` into your editor-managed VS Code MCP confi
 
 ## Family sharing
 
-Set `AUTH_MODE=token` to let family members sign in with personal tokens instead of OAuth. Everyone shares one family vault, and “I/me/my” always means the member who is signed in, so “my birthday is May 3” is saved on that person.
+The default `AUTH_MODE=token` lets family members sign in with personal tokens. Everyone shares one family vault, and “I/me/my” always means the member who is signed in, so “my birthday is May 3” is saved on that person.
 
 ```sh
 npm run add-member -- Ravi       # prints Ravi's token once; send it to him privately
@@ -49,6 +49,8 @@ npm run remove-member -- Ravi    # revokes the token on the next request; his me
 - **Checking:** every vault access looks up the token hash in Cosmos, so revocation is immediate. A wrong or revoked token gets 401, and removing a member also stops their unfinished form captures.
 - **Approvals:** any member can change or forget anything, but only the member who proposed a change can approve it.
 - **Limits:** tokens don’t expire. Browser-based connectors (Claude.ai, ChatGPT) usually require OAuth and may not accept a pasted token; CLI and editor clients work.
+
+For Azure, run these commands from a [private administration runner](docs/launch-runbook.md#6-establish-private-database-administration). The administrator authenticates to Cosmos DB with an Azure identity. The generated member token authenticates MCP requests. Set `SERVING_ENABLED=true` after verifying the database and adding the first member.
 
 ## Connect a client
 
@@ -90,16 +92,45 @@ The tools are `whoami`, `remember`, `recall`, `forget`, `decide_change`, `start_
 
 `remember` interprets natural language inside the service. Agents do not submit arbitrary SQL or unchecked graph mutations. To edit a fact, submit its correction through `remember`; to forget, resolve the requested scope with `recall` and use its claim IDs. An approval applies only the server’s stored proposal and cannot substitute a different payload.
 
+## Fast recall and form reuse
+
+See the [Cosmos DB memory reference](docs/memory-reference.md) for document IDs, memory levels, form records, and read-only Data Explorer queries.
+
+The default `recall` mode is `auto`. It uses precomputed records for high-coverage matches about the signed-in person. Interpretive questions, relationships, revision history, as-of queries and weak matches fall back to the original semantic path. Use `mode: "answer"` to always request synthesis. Use `mode: "fast"` to prohibit AI calls and optionally specify a subject. If the view cannot match, fast mode returns keyword candidates. Check the returned mode, evidence, uncertainty and dates before reuse.
+
+| Level | Request | Data path |
+| --- | --- | --- |
+| L0 | `{"question":"overview","level":0}` | Subject-specific directory of domains and example claims from `views_overview` |
+| L1 | `{"question":"development tools","level":1,"mode":"fast"}` | Searchable context and prepared fact descriptions from `views_context` |
+| L2 | `{"question":"preferred color","level":2}` | Matching canonical claims and evidence with qualifiers and validity dates |
+
+Targeted searches at any level use the context index. The two compressed documents and the original L2 records share the `vault_id` partition. Writes update the views under the same ETag and recovery journal as the authoritative change. The first direct read of a legacy vault builds the views automatically. Missing, stale or damaged views are rebuilt from active and historical claims. Draft form edits and pending approvals do not publish new facts. Above 2,000 indexed claims, 4 MiB raw or 480 KiB encoded per view, the server replaces both projections with overflow markers and uses normal recall or keyword lookup. The original records remain available.
+
+For a live comparison, run `node scripts/benchmark-recall.mjs` with `PUBLIC_URL` set to the server origin and `MEMORY_TOKEN` or `MCP_ACCESS_TOKEN` already in the environment. The script compares paired requests using the same authenticated connection, reports first-use and warm times separately, and checks source coverage. It makes billable model calls. A failed coverage check needs review, even if the time target passed.
+
+Use these MCP inputs for direct reads. Both default to the signed-in person. For a dependent, resolve their entity ID first with ordinary recall, then supply their `subject_id`. This prevents accidental mixing of family answers. Family tokens still have vault-wide access.
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `recall` | `{"mode":"keywords","question":"allergy medication","limit":10}` | Claims ranked by matched terms with dates, qualifiers and source evidence |
+| `get_form` | `{"history":{"labels":["allerg","medicat","dose","reaction"]}}` | Finalized field values with matching labels, including answers that were never generalized into claims |
+| `get_form` | `{"history":{}}` | Recent finalized answers with form IDs |
+| `get_form` | `{"session_id":"<form UUID>"}` | Complete surviving fields for one form, including drafts |
+
+The direct reads skip embeddings and answer generation. Keyword lookup ranks up to 200 recent matches on indexed predicate, value and domain tokens. It returns 10 by default and up to 50. Use ordinary recall for synonyms, relationships and conflicts. Form history checks the latest 25 finalized sessions by checkpoint time, matches any case-insensitive label substring and returns 50 fields by default, up to 200. If `truncated` is true, narrow the search or fetch a form by ID.
+
+MCP cannot observe arbitrary chats or browser actions. Agents with ongoing permission to remember details should call `remember` with the user's wording, timestamps, exceptions and explicit corrections. For forms, check the person first and preserve field context, units, negative answers and later edits. Verify current medications, allergies and changes with the user. A blank field does not mean “no”. A form's checkpoint time is not the date a symptom occurred.
+
 ## Capture forms
 
 1. Load the `extension/` directory as an unpacked extension in a Chromium browser. Chromium is tested; Chrome/Edge are the intended distribution targets.
 2. Ask your agent to call `start_form` with a form title, the exact website origin, and optionally the remembered subject’s entity ID.
 3. On that form tab, open the extension, enter the memory server URL and one-time pairing code, and choose **Start capture**. Grant access to that website and the memory server.
-4. Fill the form normally. The extension captures input/change events and polls for programmatic updates. It buffers interrupted uploads locally and retries using stable event IDs.
-5. Tell the agent the answers are final. `finalize_form` requests a final snapshot; retry after the extension checkpoints its queue. This is one completion signal, not per-field approval.
+4. Fill the form normally. For agent edits, inspect `get_form` and use `record_form_fields` for missing changes. Reuse the existing field key when available. Keep the raw value and include its visible choice text in `display` if different. Avoid duplicate entries for fields the extension already captured. The extension captures input/change events and polls for programmatic updates. It buffers interrupted uploads locally and retries using stable event IDs.
+5. Compare the captured answers with the completed form. Tell the agent the answers are final. `finalize_form` requests a final snapshot; retry after the extension checkpoints its queue. This is one completion signal, not per-field approval.
 6. Use `pair_form` to resume an unfinished session after a browser restart or expired pairing code.
 
-Capture supports standard `input`, `textarea`, and `select` controls, open shadow roots, and same-origin frames in the explicitly paired tab. It excludes passwords, authentication-code controls, hidden fields, file contents, closed shadow roots, cross-origin frames, native dialogs, and PDF viewers. It samples field values rather than logging every keystroke. Only one pairing is active at a time. Offline uploads retry with the original pairing. If edits remain queued, the extension asks before discarding them and pairing again. Cancel to keep the queue. A new pairing rescans the visible fields and cannot upload an earlier pairing’s edits.
+Capture supports standard `input`, `textarea`, and `select` controls, open shadow roots, and same-origin frames in the explicitly paired tab. It excludes passwords, authentication-code controls, hidden fields, file contents, closed shadow roots, cross-origin frames, native dialogs, and PDF viewers. The extension also skips recognized payment and SSN controls. Custom or mislabeled controls may evade detection. Pause capture before entering secrets. Capture samples field values and does not log every keystroke. Only one pairing is active at a time. Offline uploads retry with the original pairing. If edits remain queued, the extension asks before discarding them and pairing again. Cancel to keep the queue. A new pairing rescans the visible fields and cannot upload an earlier pairing’s edits.
 
 Only finalized, supported facts become reusable memory. All captured fields remain in their form context, including application-specific answers that should not become general profile facts. For example, desired salary does not become current earnings. Source copying does not refresh an old measurement date.
 
@@ -132,7 +163,7 @@ npm run deploy:azure -- --resource-group example-memory-rg --parameters memory.p
 npm run deploy:azure -- --resource-group example-memory-rg --parameters memory.parameters.local.json
 ```
 
-The script builds, tests, packages, provisions, and publishes. `--code-only --function-app NAME` publishes an existing app without reprovisioning. Initial serving remains paused until Cosmos and OAuth setup are ready; the deployment guide covers the initialization and enable flags.
+The script builds, tests, packages, provisions, and publishes. `--code-only --function-app NAME` publishes an existing app without reprovisioning. Initial serving remains paused until Cosmos and the selected authentication mode are ready; the deployment guide covers the initialization and enable flags.
 
 See the [Azure resource reference](docs/azure-resources.md) and [setup checklist](docs/azure-setup-status.md) for the resources and validation required for your own deployment. Keep real subscriptions, tenant IDs, resource names, endpoints and deployment records in ignored local files.
 
