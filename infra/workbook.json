@@ -2354,9 +2354,9 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "customEvents\n| where name == 'view.rebuild' and cloud_RoleName == '{Role}'\n| summarize L0_topics = max(todouble(customMeasurements.topics)), L1_entries = max(todouble(customMeasurements.entries)), L1_with_summary = max(todouble(customMeasurements.summaries)),\n    rebuild_ms = round(avg(todouble(customMeasurements.duration_ms)), 1) by bin(timestamp, {TimeRange:grain})",
+              "query": "customEvents\n| where name == 'view.rebuild' and cloud_RoleName == '{Role}'\n| extend stored = todouble(customMeasurements.overflow) != 1\n| summarize L0_topics = maxif(todouble(customMeasurements.topics), stored), L1_entries = maxif(todouble(customMeasurements.entries), stored),\n    L1_with_summary = maxif(todouble(customMeasurements.summaries), stored), overflowed = todouble(countif(not(stored))),\n    rebuild_ms = round(avg(todouble(customMeasurements.duration_ms)), 1) by bin(timestamp, {TimeRange:grain})",
               "size": 0,
-              "title": "Levels rebuilt after writes: L0 topics and L1 entries",
+              "title": "Levels rebuilt after writes: L0 topics and L1 entries (overflowed rebuilds stored no levels)",
               "queryType": 0,
               "resourceType": "microsoft.insights/components",
               "visualization": "linechart",

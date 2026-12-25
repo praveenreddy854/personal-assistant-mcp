@@ -189,7 +189,7 @@ describe('write path, step by step', () => {
 
 // ---------- use: answering from retrieved context ----------
 // Expected answers are in answers.ts (with regression tests in answers.test.ts).
-type UseCase = { id: string; behaviour: string; question: string; relevant: string[]; abstain?: boolean; mayDeny?: boolean; conflict?: boolean; people?: string[]; as_of?: string };
+type UseCase = { id: string; behaviour: string; question: string; relevant: string[]; abstain?: boolean; conflict?: boolean; people?: string[]; as_of?: string };
 const uses: UseCase[] = [
   { id: 'unknown', behaviour: 'abstain', question: 'What is my shoe size?', relevant: [], abstain: true },
   { id: 'unknown-other-person', behaviour: 'abstain', question: "What is Sam's blood type?", relevant: [], abstain: true },
@@ -199,7 +199,7 @@ const uses: UseCase[] = [
   { id: 'past', behaviour: 'temporal', question: 'What was my job in 2018?', relevant: ['teacher'] },
   { id: 'current', behaviour: 'temporal', question: 'What is my job now?', relevant: ['cartographer'] },
   { id: 'negation', behaviour: 'negation', question: 'Is Mia allergic to any drugs?', relevant: ['miaNoAllergy'] },
-  { id: 'plan-not-done', behaviour: 'modality', question: 'Have I been to Kyoto?', relevant: ['kyoto'], mayDeny: true },
+  { id: 'plan-not-done', behaviour: 'modality', question: 'Have I been to Kyoto?', relevant: ['kyoto'] },
   { id: 'relationship-hop', behaviour: 'multi_hop', question: 'What medications does my daughter take?', relevant: ['albuterol', 'budesonide', 'childLink'] },
   // Pinned to the fixture date so the expected age does not change with the calendar.
   { id: 'date-math', behaviour: 'date_math', question: 'How old is my daughter?', relevant: ['miaBirth', 'childLink'], as_of: '2026-11-14' }
@@ -246,8 +246,8 @@ describe('use: answering from context', () => {
     // Abstaining means the answer itself says the fact is missing; a gap entry alone can sit beside a made-up answer.
     // A known fact must be stated, not hedged as missing ("no record" is a fine way to say a trip hasn't happened).
     const want = useAnswers[c.id]!;
-    checks.correct = (c.abstain ? result.missing_information.length > 0 && abstains.test(answer) : c.mayDeny ? [want.says].flat().every(p => p.test(answer)) : answered(answer, want)) ? 1 : 0;
-    if (want.forbid) checks.no_wrong_fact = contradicts(answer, want) ? 0 : 1;
+    checks.correct = (c.abstain ? result.missing_information.length > 0 && abstains.test(answer) : answered(answer, want)) ? 1 : 0;
+    if (want.forbid?.length) checks.no_wrong_fact = contradicts(answer, want) ? 0 : 1;
     if (c.conflict) checks.flags_conflict = result.conflicts.length > 0 || /both|conflict|two|either|multiple/i.test(answer) ? 1 : 0;
     if (c.people) checks.right_person = ratio(result.claims.filter((x: any) => c.people!.some(p => subjects.get(p) === x.subject_id)).length, cited.length);
     const behaviour = Math.min(...Object.values(checks));
