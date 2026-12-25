@@ -250,6 +250,32 @@ it('forgets claims whose only evidence loses a forgotten entity name',async()=>{
   await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget Alex');
   expect(await rows(f,'claims')).toEqual([]);
 });
+it('removes a restored claim whose only restored support is a replayed form redaction',async()=>{
+  const session=await paired(),key=randomUUID(),birth={...event('05-12',1,'Date of birth'),display:'May 12'};
+  await f.forms.capture(session.capture_token,{events:[birth]});
+  await f.forms.finalize(f.actor,session.session_id,context,key);
+  await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'birth_month',value:'May',quote:'May 12',value_quote:'May'}]));
+  const [month]=(await f.forms.finalize(f.actor,session.session_id,context,key) as any).claim_ids;
+  const kinds=['sources','claims','claim_evidence','form_fields','form_revisions'];
+  const documents=async()=>(await f.db.container.items.query<any>({query:"SELECT * FROM c WHERE c.vault_id=@vault AND ARRAY_CONTAINS(@kinds,c.kind)",parameters:[{name:'@vault',value:f.vault},{name:'@kinds',value:kinds}]},{partitionKey:f.vault}).fetchAll()).resources;
+  const backup=await documents();
+  // Independent support added after the backup keeps the month through the original forget.
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'birth_month',value:'May',quote:'Born in May',value_quote:'May'}]));
+  await f.memory.remember(f.actor,'Born in May',context,randomUUID());
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'date_of_birth',value:'May 12',quote:'Birthday May 12',value_quote:'May 12'}]));
+  const saved=await f.memory.remember(f.actor,'Birthday May 12',context,randomUUID()) as any;
+  const proposal=await f.memory.proposeForget(f.actor,saved.claim_ids,'Forget birthday');
+  const result=await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget birthday') as any;
+  expect((await rows(f,'claims')).map(c=>c.id)).toEqual([month]);
+  for(const row of await documents())await f.db.container.item(row.id,f.vault).delete();
+  for(const row of backup){const { _rid,_self,_etag,_attachments,_ts,...document}=row;await f.db.container.items.upsert(document);}
+  const receipt=ReceiptSchema.parse((await rows(f,'deletion_receipts',{where:{id:result.receipt_id}}))[0]);
+  await reapplyDeletionReceipt(f.db,receipt);
+  expect(await rows(f,'claims')).toEqual([]);
+  await reapplyDeletionReceipt(f.db,receipt);
+  expect(await rows(f,'claims')).toEqual([]);
+});
 it('supports re-pairing an unfinished form and revokes the previous capture token',async()=>{
   const session=await paired(),again=await f.forms.pairAgain(f.actor,session.session_id);
   const pair=await f.forms.pair(again.pairing_code,'https://forms.example');

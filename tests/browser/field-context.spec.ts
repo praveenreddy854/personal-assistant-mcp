@@ -131,3 +131,22 @@ test('keeps a forgotten group when a row is remounted as a different control typ
   },field.field_group);
   expect(await snapshot()).toEqual([]);
 });
+
+test('excludes controls inside a sensitive fieldset even when the leaf label is innocuous',async({page})=>{
+  await page.route('https://intake.example/**',route=>route.fulfill({contentType:'text/html',body:`
+    <form><fieldset><legend>Social Security Number</legend><label>First three digits<input name="ssn1" value="123"></label></fieldset>
+    <label>Medication<input name="med" value="Aspirin"></label></form>`}));
+  await page.goto('https://intake.example/');
+  await page.evaluate(()=>{
+    const w=window as any;
+    w.events=[];
+    w.chrome??={};
+    w.chrome.runtime={sendMessage:async(message:any)=>{
+      if(message.type==='capture:get-context')return {bindingId:'test',frameId:0};
+      w.events.push(...message.events);return {queued:true};
+    }};
+  });
+  await page.addScriptTag({path:resolve('extension/capture.js')});
+  const events=await page.evaluate(async()=>{await (window as any).__personalMemorySnapshot();return (window as any).events;});
+  expect(events.map((f:any)=>f.value)).toEqual(['Aspirin']);
+});

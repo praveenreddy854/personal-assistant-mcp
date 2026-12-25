@@ -122,8 +122,10 @@ export function rank(entries:Entry[],question:string,strict:boolean) {
     const matched:string[]=[];
     for(const word of words){
       const alternatives=Object.hasOwn(synonyms,word)?synonyms[word]!: [];
-      const weight=e.terms.includes(word)?1:alternatives.some(a=>keys.includes(a))?0.9:
-        alternatives.some(a=>e.terms.includes(a))?0.7:0;
+      // A value can name another subject. Automatic coverage counts the predicate only.
+      const known=strict?keys:e.terms;
+      const weight=known.includes(word)?1:alternatives.some(a=>keys.includes(a))?0.9:
+        alternatives.some(a=>known.includes(a))?0.7:0;
       if(weight){
         matched.push(word);
         score+=weight+(keys.includes(word)?0.25:0);

@@ -152,6 +152,17 @@ it('does not answer from a value alone when the predicate is only filler words',
   expect(slow).toHaveBeenCalledOnce();
 });
 
+it('never counts a claim value toward automatic question coverage',async()=>{
+  const {actor,self,ai,memory,lookup}=fixture();
+  ai.extractions.push(extraction(self,[{predicate:'preferred_assistant_name',value:'Sam',quote:'Sam',value_quote:'Sam'}]));
+  await memory.remember(actor,'Sam',context,randomUUID());
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({answer:'semantic'} as any);
+  expect((await lookup('What is my preferred assistant name?')).mode).toBe('fast');
+  expect((await lookup('Sam preferred assistant name')).answer).toBe('semantic');
+  expect((await lookup('Sam preferred assistant name',2,{mode:'fast'})).claims).toMatchObject([{value:'Sam'}]);
+  expect(slow).toHaveBeenCalledTimes(1);
+});
+
 it('does not infer laptop use from an inquiry, but still finds the question on request',async()=>{
   const {actor,self,ai,memory,lookup}=fixture();
   const save=async(predicate:string,value:string)=>{
