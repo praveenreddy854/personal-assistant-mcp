@@ -177,7 +177,7 @@ The server sends telemetry to Application Insights when either setting is presen
 - `APPLICATIONINSIGHTS_CONNECTION_STRING`: used as-is. Add `APPLICATIONINSIGHTS_AUTHENTICATION_STRING=Authorization=AAD` to send with Entra ID instead of the instrumentation key. The Azure deployment does this with the app's managed identity, which needs the Monitoring Metrics Publisher role (granted by `infra/main.bicep`).
 - `APPLICATIONINSIGHTS_RESOURCE_ID`: without a connection string, the server reads the connection string from this resource with Entra ID and sends with Entra ID.
 
-Cosmos DB and Azure OpenAI follow the same rule: `COSMOS_KEY` and `AZURE_OPENAI_API_KEY` are used when set, otherwise Entra ID.
+Azure OpenAI uses `AZURE_OPENAI_API_KEY` when set, otherwise Entra ID. Cosmos DB always uses Entra ID (managed identity in Azure); `COSMOS_KEY` is accepted only for the local emulator.
 
 Events: `mcp.tool` (every tool call, with duration, outcome and error code), `search.stage` (each retrieval stage with ranked candidate IDs, scores and timing), `ai.call` (model latency and token usage), exceptions for unexpected errors, plus HTTP requests and dependencies collected by the SDK. Pairing codes and capture tokens are always redacted.
 
