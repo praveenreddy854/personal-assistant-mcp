@@ -37,6 +37,9 @@ export async function respond(request: Record<string, unknown>) {
     status = response.status;
     body = await response.json();
     if (!response.ok) throw Error(`Agent model request failed (${response.status}): ${JSON.stringify(body.error ?? body).slice(0, 500)}`);
+    // A 200 can still be failed or incomplete, or carry only reasoning; the agent then produced nothing to act on.
+    if (body.status !== 'completed') throw Error(`Agent model response ${body.status ?? 'without a status'}: ${JSON.stringify(body.incomplete_details ?? body.error ?? null)}`);
+    if (!body.output?.some((item: { type: string }) => item.type === 'message' || item.type === 'function_call')) throw Error('Agent model response has no message or tool call.');
     ok = true;
     return body as { id: string; output: any[] };
   } finally {

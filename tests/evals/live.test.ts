@@ -21,6 +21,14 @@ describe('agent model call telemetry', () => {
     expect(await failedCall(async () => new Response('<html>bad gateway</html>', { status: 200 })))
       .toEqual([expect.objectContaining({ ok: false, http_status: 200 })]);
   });
+  it('rejects a reply that did not complete', async () => {
+    expect(await failedCall(async () => Response.json({ id: 'r1', status: 'incomplete', output: [{ type: 'message', content: [{ text: 'Partial' }] }] })))
+      .toEqual([expect.objectContaining({ ok: false, http_status: 200, finish_reason: 'incomplete' })]);
+  });
+  it('rejects a completed reply with only reasoning', async () => {
+    expect(await failedCall(async () => Response.json({ id: 'r1', status: 'completed', output: [{ type: 'reasoning' }] })))
+      .toEqual([expect.objectContaining({ ok: false, http_status: 200 })]);
+  });
   it('records an HTTP error', async () => {
     expect(await failedCall(async () => Response.json({ error: { code: 'rate_limit' } }, { status: 429 })))
       .toEqual([expect.objectContaining({ ok: false, http_status: 429 })]);

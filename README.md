@@ -16,7 +16,7 @@ Chat approval deliberately trusts the authorized agent to report your actual ins
 
 ## Run locally
 
-Prerequisites: Node.js 22+, npm, and Docker. Real extraction and answers require configured Azure deployments; the automated tests use a scripted AI and make no model calls.
+Prerequisites: Node.js 22.15+, npm, and Docker. Real extraction and answers require configured Azure deployments; the automated tests use a scripted AI and make no model calls.
 
 ```sh
 npm ci
