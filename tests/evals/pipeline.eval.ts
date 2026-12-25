@@ -6,7 +6,7 @@ import { canonical } from '../../src/memory.js';
 import type { Extraction, MemoryAI } from '../../src/models.js';
 import { context } from '../helpers.js';
 import { recordEval, stageScore } from './record.js';
-import { abstains, answered, contradicts, qualifierText, useAnswers } from './answers.js';
+import { abstains, answered, contradicts, qualifierText, useAnswers, valueItems } from './answers.js';
 import { liveAI, timezone } from './live.js';
 import { liveVault, syntheticVault } from './vault.js';
 
@@ -110,8 +110,9 @@ describe('write path, step by step', () => {
       // Units can sit after the number, or under a unit key in the value object or the qualifiers; every one must match.
       const unitsOf = (found: typeof claims[number]) => [...found.shown.matchAll(/\d\s*([a-z]+)\b/gi)].map(m => m[1]!).concat(
         [found.claim.qualifiers, typeof found.claim.value === 'object' ? found.claim.value : undefined].flatMap(o => Object.entries(o ?? {}).filter(([k]) => /unit/i.test(k)).map(([, v]) => String(v))));
+      // The whole value must be the stated one: every item of a list value matches (["shellfish", "peanuts"] invents peanuts).
       const valueOk = (want: Want, found: typeof claims[number]) => want.negative ? negated(found) :
-        want.value.test(found.shown) && (!want.unit || (unitsOf(found).length > 0 && unitsOf(found).every(u => want.unit!.test(u))));
+        want.value.test(found.shown) && (found.claim.object_ref || valueItems(found.claim.value).every(item => want.value.test(item))) && (!want.unit || (unitsOf(found).length > 0 && unitsOf(found).every(u => want.unit!.test(u))));
       // Relaxed pairing (value or predicate) finds the claim to diagnose field by field.
       const used = new Set<number>();
       const pairs = c.claims.map(want => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { abstains, answered, contradicts, qualifierText, retrievalAnswers as r, useAnswers as u } from './answers.js';
+import { abstains, answered, contradicts, qualifierText, valueItems, retrievalAnswers as r, useAnswers as u } from './answers.js';
 
 // Regression cases for the answer checks: wrong, contradictory, hedged or misattributed answers must fail.
 describe('answer checks', () => {
@@ -101,7 +101,17 @@ describe('answer checks', () => {
     [r.car, 'You drive a 2019 Subaru Forester and a 2025 Subaru Outback.', false],
     [r.car, 'You bought it in 2019. You drive a Subaru Outback.', false],
     [r.car, 'You drive a 2019 Subaru Outback, but you now drive a Tesla Model 3.', false],
-    [r.car, 'You currently drive your 2019 Subaru Outback.', true]
+    [r.car, 'You currently drive your 2019 Subaru Outback.', true],
+    // Round 10: echoed questions, other people's denials, other destinations, prefixed blood types.
+    [r.residence, 'Do you live in Dublin? No, you live in Cork.', false],
+    [r.residence, 'Where do you live? You live in Dublin.', true],
+    [r.samJob, 'Sam is a nurse; you are not a nurse.', true],
+    [r.birth, 'You were born on May 21, 1991; Sam was not born on May 21, 1991.', true],
+    [u['plan-not-done'], 'You intend to visit Lisbon.', false],
+    [u['plan-not-done'], 'You are planning a trip to Lisbon.', false],
+    [u['plan-not-done'], 'You are planning a trip to Kyoto, Japan, in April 2027.', true],
+    [r.blood, 'Your blood type is type O negative.', true],
+    [r.blood, 'Your blood type is type A positive.', false]
   ] as const)('%#: %s', (want, text, ok) => expect(answered(text, want!)).toBe(ok));
 
   it('treats a negated or someone else\'s forbidden fact as no contradiction', () => {
@@ -116,6 +126,14 @@ describe('answer checks', () => {
     expect(qualifierText({ dose: 4, unit: 'mg', schedule: 'nightly', reason: 'asthma' })).toMatch(/\b4\s*mg\b/);
     expect(qualifierText({ dose: { value: 4, unit: 'mg' }, reason: 'asthma' })).toMatch(/\b4\s*mg\b/);
     expect(qualifierText({ dose: '4 mg', schedule: ['every night'] })).toMatch(/\b4\s*mg\b.*every night/);
+  });
+
+  it('splits extracted values into items, so an invented extra item is visible', () => {
+    expect(valueItems(['shellfish', 'peanuts'])).toEqual(['shellfish', 'peanuts']);
+    expect(valueItems('shellfish and peanuts')).toEqual(['shellfish', 'peanuts']);
+    expect(valueItems('shellfish')).toEqual(['shellfish']);
+    expect(valueItems('Lisbon, Portugal')).toEqual(['Lisbon, Portugal']);
+    expect(valueItems({ value: 180, unit: 'cm' })).toEqual(['{"value":180,"unit":"cm"}']);
   });
 
   it('recognises abstentions', () => {

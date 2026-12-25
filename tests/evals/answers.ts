@@ -7,6 +7,7 @@
 //   after it in the sentence ("Albuterol ... medications you take"), else earlier in the answer.
 //   Phrases about where facts are kept ("in your memory") name nobody.
 // Clauses break at sentence ends and at and/but/however/although/though/while/whereas. Dates must be complete.
+// Questions ("Do you live in Dublin?") assert nothing, and only the asked-about person's mentions count.
 
 /** The answer says the memory lacks the fact. Required when abstaining; a failure for a known fact. */
 export const abstains = /\b(I|we) (don['’]t|do not|cannot|can['’]t) (know|find|tell|determine|have)\b|\b(doesn['’]t|does not) (contain|include|say|mention|list|show)\b|\bno (record|information|data|evidence|details?)\b|\b(isn['’]t|is not|not|wasn['’]t) (recorded|known(?! to\b)|available|stored|listed|mentioned|specified|found)\b|\bunknown\b|\binsufficient\b/i;
@@ -50,7 +51,8 @@ function mentions(text: string, fact: Fact): Mention[] {
   const masked = text.replace(attribution, m => ' '.repeat(m.length));
   const named = people.flatMap(([p, who]) => [...masked.matchAll(p)].map(m => ({ at: m.index, who }))).sort((a, b) => a.at - b.at);
   const clauseOf = (at: number) => { const [cs, ce] = span(clauses, at, text); return text.slice(cs, ce); };
-  return [...text.matchAll(all(fact.match))].filter(m => !fact.except?.test(m[0]))
+  const question = (at: number) => { const [ss, se] = span(sentences, at, text); return /\?\s*$/.test(text.slice(ss, se)); };
+  return [...text.matchAll(all(fact.match))].filter(m => !fact.except?.test(m[0]) && !question(m.index))
     .filter(m => !fact.about || fact.about.test(clauseOf(m.index)) || !datedAttribute.test(clauseOf(m.index))).map(m => {
     const [cs, ce] = span(clauses, m.index, text), [ts] = span(contrasts, m.index, text), [ss, se] = span(sentences, m.index, text);
     const scope = text.slice(ts, ce);
@@ -66,16 +68,18 @@ function mentions(text: string, fact: Fact): Mention[] {
 }
 const sameOwner = (m: Mention, want: Expected) => want.who === 'any' || !m.owner || m.owner === (want.who ?? 'self');
 const agrees = (m: Mention, fact: Fact, want: Expected) =>
-  (fact.negated === undefined || m.negated === fact.negated) && (want.uncertain || !m.hedged) && (want.gapWording || !m.gap) && sameOwner(m, want);
+  (fact.negated === undefined || m.negated === fact.negated) && (want.uncertain || !m.hedged) && (want.gapWording || !m.gap);
 
 /** The answer states a forbidden fact. */
 export const contradicts = (text: string, want: Expected) =>
   (want.forbid ?? []).some(f => mentions(text, f).some(m => m.negated === (f.negated ?? false) && sameOwner(m, want)));
 export const answered = (text: string, want: Expected) => {
   const entries = want.says.map(e => [e].flat());
-  // Every mention of any expected fact must agree, so "You live in Dublin. You do not live in Dublin." fails.
-  const consistent = entries.flat().every(f => mentions(text, f).every(m => agrees(m, f, want)));
-  return consistent && entries.every(any => any.some(f => mentions(text, f).length > 0)) && !contradicts(text, want);
+  // Mentions about the asked-about person (or nobody named); "Sam is a nurse; you are not a nurse" is about two people.
+  const own = (f: Fact) => mentions(text, f).filter(m => sameOwner(m, want));
+  // Every such mention must agree, so "You live in Dublin. You do not live in Dublin." fails.
+  const consistent = entries.flat().every(f => own(f).every(m => agrees(m, f, want)));
+  return consistent && entries.every(any => any.some(f => own(f).length > 0)) && !contradicts(text, want);
 };
 
 const stated = (match: RegExp, except?: RegExp): Fact => ({ match, negated: false, except }), denied = (match: RegExp): Fact => ({ match, negated: true });
@@ -94,7 +98,8 @@ const otherAge = stated(ageOf('\\d+|one|two|three|four|six|seven|eight|nine|ten|
 const plan = /\b(plan|plans|planned|planning|intend|intends|upcoming|scheduled)\b/i;
 // A completed visit, a denied plan, or a plan for somewhere else contradicts the stored Kyoto trip.
 const tripContradictions = [stated(/\b(been|gone|travell?ed)\s+to\s+Kyoto|\bvisited\s+Kyoto|\balready\s+(been|visited|gone|travell?ed)/i), denied(/\b(plan|plans|planned|planning|intend|intends)\b/i),
-  { match: /\bplan\w*\s+(to\s+)?(visit|go|travel|trip)\s+(to\s+)?(?!Kyoto\b)[A-Z][a-z]+/, negated: false }];
+  // Any plan wording, then a destination other than Kyoto (or Japan) in the same clause.
+  { match: /\b(plan\w*|intend\w*|upcoming|scheduled)\b(?:(?!\b(and|but)\b)[^.;])*?\b(visit(ing)?|(trip|travel\w*|go(ing)?|fly(ing)?|head(ing)?)\s+to)\s+(?!(Kyoto|Japan)\b)[A-Z][a-z]+/, negated: false }];
 // The stored car as one vehicle, and any other vehicle, model, year or replacement.
 const car = /\b2019\s+Subaru\s+Outback\b|\bSubaru\s+Outback\s*(,\s*|\(\s*)?(from\s+|model\s+year\s+)?2019\b/i;
 const otherCar = [stated(/\b(19|20)\d{2}\s+[A-Z][a-z]+\s+[A-Z0-9][\w-]*/, /^2019\s+Subaru\s+Outback/i), stated(/\bSubaru\s+(?!Outback\b)[A-Z][\w-]*/),
@@ -102,7 +107,7 @@ const otherCar = [stated(/\b(19|20)\d{2}\s+[A-Z][a-z]+\s+[A-Z0-9][\w-]*/, /^2019
   stated(/\b(now|currently)\s+(drives?|owns?|has|have)\s+(?!((an?|the|your|my)\s+)?(2019\s+)?(Subaru\s+)?Outback\b)\w+|\b(sold|replaced|traded\s+in)\b/i)];
 // A present-tense job statement, within one clause ("You work as a cartographer", "Your current job is cartographer").
 const currentJob = /\b(are|['’]re|am|is|['’]s|work(s|ing)?(\s+as)?|current(ly)?|now|presently)\b(?:(?!\b(and|but|or|was|were|used|formerly|previously)\b)[^.;\n])*?\bcartograph/i;
-const bloodGroup = /\b[Tt]ype\s+(A|B|AB|O)\b|\b(A|B|AB|O)\s+(blood|type)\b|\b(A|B|AB|O)\s*(\+|-|−|positive|negative)(?![\w-])/;
+const bloodGroup = /\b[Tt]ype\s+(A|B|AB|O)(\s*(\+|-|−|positive|negative|pos|neg)(?![\w-])|\b)|\b(A|B|AB|O)\s+(blood|type)\b|\b(A|B|AB|O)\s*(\+|-|−|positive|negative)(?![\w-])/;
 
 /** retrieval.eval.ts, per question. */
 export const retrievalAnswers: Record<string, Expected> = {
@@ -147,3 +152,9 @@ export const qualifierText = (value: unknown): string => {
   const entries = Object.entries(value), unit = entries.find(([k]) => /unit/i.test(k))?.[1];
   return entries.filter(([k]) => !/unit/i.test(k)).map(([, v]) => typeof v === 'number' && unit !== undefined ? `${v} ${unit}` : qualifierText(v)).join(' | ');
 };
+
+/** An extracted value as its items (array entries, or "x and y" in one string), so an invented extra item can be checked. Commas stay: "Lisbon, Portugal". */
+export const valueItems = (value: unknown): string[] =>
+  Array.isArray(value) ? value.flatMap(valueItems)
+    : typeof value === 'string' ? value.split(/\s*(?:;|&|\band\b)\s*/i).filter(Boolean)
+      : [JSON.stringify(value)];

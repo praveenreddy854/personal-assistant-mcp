@@ -62,6 +62,21 @@ describe('write-path telemetry', () => {
     expect(steps()).toEqual([]);
   });
 
+  it('does not count a write again when another attempt finished it during extraction', async () => {
+    const vault = await syntheticVault(), key = randomUUID(), extract = vault.ai.extract.bind(vault.ai);
+    const finished = { status: 'saved', claim_ids: [] };
+    // The lease expired and another attempt stored this request while this one was extracting.
+    vault.ai.extract = async (...args) => {
+      const result = await extract(...args);
+      await vault.memory.db.withVault(vault.actor, true, async tx => tx.set('operations', key, { result: finished, lease_until: null }));
+      return result;
+    };
+    vault.ai.extractions.push(extraction(vault.self, [{ quote: 'I live in Dublin.', predicate: 'residence', value: 'Dublin', value_quote: 'Dublin' }]));
+    listen();
+    expect(await vault.memory.remember(vault.actor, 'I live in Dublin.', context, key)).toEqual(finished);
+    expect(steps()).toEqual(['extract', 'plan']);
+  });
+
   it('does not report a commit when the storing transaction fails', async () => {
     const vault = await syntheticVault(), withVault = vault.memory.db.withVault.bind(vault.memory.db);
     let writes = 0;

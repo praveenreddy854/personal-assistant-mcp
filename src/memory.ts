@@ -113,13 +113,14 @@ export class MemoryService {
         {claims:plan.claims.length,new_entities:plan.entities.length,targeted:plan.claims.filter(c=>c.targets.length).length,
           duplicates:plan.claims.filter(c=>snapshot.claims.some(old=>old.id===c.id)).length});
       step='commit';
-      const committing=performance.now();let applied=false;
+      const committing=performance.now();let applied=false,replayed=false;
       const saved=await this.db.withVault(actor,true,async tx=>{
-        applied=false;
+        applied=false;replayed=false;
         const replay=await tx.get('operations',key);
         requireThat(replay&&!replay.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);
         requireThat(replay.request_hash===digest,'idempotency_conflict','Idempotency key content changed.',409);
-        if(replay.result.status!=='processing')return replay.result;
+        // Another attempt finished this request (after this lease expired); it already reported the result.
+        if(replay.result.status!=='processing'){replayed=true;return replay.result;}
         requireThat(tx.revision===snapshot.revision,'concurrent_change','Memory changed during interpretation. Retry the same UUID.',409);
         await this.checkForm(tx,plan.source);
         let result;
@@ -131,7 +132,7 @@ export class MemoryService {
         await tx.set('operations',key,{result,lease_until:null});return result;
       });
       if(applied)committed(plan,committing,'direct');
-      writeStage('result',begun,{source_kind:source.kind,outcome:saved.status});
+      if(!replayed)writeStage('result',begun,{source_kind:source.kind,outcome:saved.status});
       return saved;
     }catch(error){
       writeStage('result',begun,{source_kind:source.kind,outcome:'failed',step,error_code:error instanceof MemoryError?error.code:'internal_error'});
