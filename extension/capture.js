@@ -48,8 +48,9 @@
         const identity=scope+`${(type==='radio'?element.name:null)||element.id||element.name||label(element)||index}|${type}`;
         let fieldLabel=label(element),value,display;
         const legend=element.closest('fieldset')?.querySelector('legend')?.textContent?.trim();
-        // A sensitive group (e.g. a "Social Security Number" fieldset) covers each of its parts.
-        if(/\b(?:password|passcode|one[ -]time code|verification code|cvv|cvc|credit card number|social security number|ssn)\b/i.test(`${legend??''} ${fieldLabel}`))continue;
+        // A sensitive group (e.g. a "Social Security Number" fieldset, at any nesting level) covers each of its parts.
+        const legends=[];for(let set=element.closest('fieldset');set;set=set.parentElement?.closest('fieldset'))legends.push(set.querySelector(':scope > legend')?.textContent??'');
+        if(/\b(?:password|passcode|one[ -]time code|verification code|cvv|cvc|credit card number|social security number|ssn)\b/i.test(`${legends.join(' ')} ${fieldLabel}`))continue;
         if(type==='radio'){
           if(radioSeen.has(identity))continue;radioSeen.add(identity);
           const group=elements.filter(e=>e.type==='radio'&&e.name===element.name&&e.form===form&&e.getRootNode()===element.getRootNode());

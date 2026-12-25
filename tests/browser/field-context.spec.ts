@@ -134,7 +134,8 @@ test('keeps a forgotten group when a row is remounted as a different control typ
 
 test('excludes controls inside a sensitive fieldset even when the leaf label is innocuous',async({page})=>{
   await page.route('https://intake.example/**',route=>route.fulfill({contentType:'text/html',body:`
-    <form><fieldset><legend>Social Security Number</legend><label>First three digits<input name="ssn1" value="123"></label></fieldset>
+    <form><fieldset><legend>Social Security Number</legend><label>First three digits<input name="ssn1" value="123"></label>
+      <fieldset><legend>Identifier parts</legend><label>Middle two digits<input name="ssn2" value="45"></label></fieldset></fieldset>
     <label>Medication<input name="med" value="Aspirin"></label></form>`}));
   await page.goto('https://intake.example/');
   await page.evaluate(()=>{

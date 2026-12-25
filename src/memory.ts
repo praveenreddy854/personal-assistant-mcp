@@ -408,7 +408,8 @@ export class MemoryService {
     const ids=unique(evidence.map(e=>e.claim_id));if(!ids.length)return [];
     const supports=await tx.find('claim_evidence',{where:{claim_id:ids,relation:'supports'}});
     const removed=new Set(sources);
-    const independent=new Set(supports.filter(e=>!removed.has(e.source_id)).map(e=>e.claim_id));
+    // Evidence already redacted by a forget is not independent support.
+    const independent=new Set(supports.filter(e=>!removed.has(e.source_id)&&evident(e)).map(e=>e.claim_id));
     const dependent=ids.filter(id=>!independent.has(id));
     return dependent.length?tx.find('claims',{where:{id:dependent}}):[];
   }

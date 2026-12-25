@@ -378,3 +378,20 @@ it('forgets a claim whose value quote is only partly redacted',async()=>{
   await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget Aspirin');
   expect(await rows(f,'claims')).toEqual([]);
 });
+it('does not count evidence redacted by an earlier forget as support when discarding a form',async()=>{
+  const conditions=async(value:string,claims:any[])=>{
+    const session=await paired(),key=randomUUID();
+    await f.forms.capture(session.capture_token,{events:[event(value,1,'Conditions'),{...event('English',2,'Language'),field_key:randomUUID()}]});
+    await f.forms.finalize(f.actor,session.session_id,context,key);
+    await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+    f.ai.extractions.push(extraction(f.vault,[...claims.map(c=>({quote:value,value_quote:c.value,...c})),{predicate:'language',value:'English',quote:'English',value_quote:'English'}]));
+    return {session,ids:(await f.forms.finalize(f.actor,session.session_id,context,key) as any).claim_ids as string[]};
+  };
+  const first=await conditions('asthma, diabetes',[{predicate:'respiratory_condition',value:'asthma'},{predicate:'condition',value:'diabetes'}]);
+  const second=await conditions('diabetes',[{predicate:'condition',value:'diabetes'}]);
+  const diabetes=second.ids[0]!;
+  const forget=await f.memory.proposeForget(f.actor,[first.ids[0]!],'Forget asthma') as any;
+  await f.memory.decide(f.actor,forget.proposal_id,'approve','Forget asthma');
+  const discard=await f.memory.proposeDiscardForm(f.actor,second.session.session_id,'Discard the second form') as any;
+  expect(discard.preview.claims_losing_all_evidence.map((c:any)=>c.id)).toContain(diabetes);
+});
