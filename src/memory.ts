@@ -2,6 +2,7 @@ import {describe,rank,readView,type Topic} from './views.js';
 import { createHash,randomUUID } from 'node:crypto';
 import { Database,date,tokens,fieldId,type Tx,type Query } from './db.js';
 import { MemoryError,requireThat } from './errors.js';
+import { elapsed,telemetry } from './telemetry.js';
 import { ExtractionSchema,type Actor,type Claim,type Context,type Entity,type Evidence,type MemoryAI,type Plan,type PlannedClaim,type Snapshot,type SourceInput } from './models.js';
 
 export const canonical=(value:string)=>{
@@ -17,6 +18,18 @@ const claimRow=(row:any):Claim=>({id:row.id,subject_id:row.subject_id,predicate:
 const unique=<T>(values:T[])=>[...new Set(values)];
 /** In a family vault, "I/me" is the signed-in member. */
 const markSelf=(tx:Tx,entities:any[])=>tx.self?entities.map(e=>({...e,is_self:e.id===tx.self})):entities;
+/** Calendar date in the user's timezone (YYYY-MM-DD); UTC when unknown. */
+const localDate=(timezone?:string)=>new Intl.DateTimeFormat('en-CA',{timeZone:timezone??'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+/**
+ * One retrieval stage: ranked candidate IDs and scores always; question and claim content when content telemetry is on.
+ * IDs cover the full fused (80) and graph (200) lists, within one 8000-character property; content samples the top 60.
+ */
+function searchStage(method:string,start:number,question:string,hits:{claim:any;score?:number}[],props:Record<string,unknown>={},metrics:Record<string,number>={}){
+  const ranked=hits.slice(0,200),top=hits.slice(0,60);
+  telemetry.event('search.stage',{props:{method,candidate_ids:ranked.map(h=>h.claim.id),candidate_scores:ranked.map(h=>h.score===undefined?null:Math.round(h.score*1e4)/1e4),...props},
+    metrics:{duration_ms:elapsed(start),candidates:hits.length,...metrics},
+    content:{question,candidates:top.map((h,rank)=>({rank:rank+1,id:h.claim.id,score:h.score,subject_id:h.claim.subject_id,predicate:h.claim.predicate,value:h.claim.value,qualifiers:h.claim.qualifiers,status:h.claim.status}))}});
+}
 /** A redacted quote or value is no longer evidence. */
 // A partly redacted value ("[forgotten] and Ibuprofen") no longer supports the whole claim.
 const evident=(e:any)=>{const value=e.value_quote??e.quote;
@@ -433,10 +446,13 @@ export class MemoryService {
       requireThat(subject_id&&await tx.get('entities',subject_id),'not_found','Unknown memory subject.',404);
       const where={subject_id,...(options.include_corrections?{}:{status:['active','historical']}),
         ...(options.domain?{domain:canonical(options.domain)}:{})};
+      const start=performance.now();
       const matches=await tx.find('claims',{where,terms:words,asOf:options.as_of,orderBy:'recorded_at',descending:true,limit:201});
       const limit=options.limit??10;
       const score=(row:any)=>words.filter(word=>row.search_tokens.includes(word)).length;
-      const claims=matches.slice(0,200).sort((a,b)=>score(b)-score(a)).slice(0,limit)
+      const ranked=matches.slice(0,200).sort((a,b)=>score(b)-score(a));
+      searchStage('keywords',start,question,ranked.map(claim=>({claim,score:score(claim)})),{limit},{returned:Math.min(limit,ranked.length)});
+      const claims=ranked.slice(0,limit)
         .map(row=>{const {search_text,...claim}=claimRow(row);return claim;});
       const ids=claims.map(c=>c.id);
       const [items,entities]=claims.length?await Promise.all([
@@ -455,14 +471,15 @@ export class MemoryService {
   }
   /** Materialized navigation, followed by bounded canonical evidence reads. */
   async lookup(actor:Actor,question:string,level:number,options:{
-    domain?:string;as_of?:string;subject_id?:string;limit?:number;include_corrections?:boolean;mode?:'auto'|'answer'|'keywords'|'fast'
+    domain?:string;as_of?:string;subject_id?:string;limit?:number;include_corrections?:boolean;mode?:'auto'|'answer'|'keywords'|'fast';timezone?:string
   }={}){
     const mode=options.mode??'auto',strict=mode==='auto';
     if(mode==='keywords')return this.keywords(actor,question,options);
-    requireThat(mode==='fast'||(!options.subject_id&&!options.limit),'invalid_input','Subject and result limits require fast or keywords mode.');
+    requireThat(mode==='fast'||(!options.subject_id&&!options.limit),'invalid_input','subject_id and limit are accepted only with mode fast or keywords. Retry without subject_id and limit (mode auto and answer search every person), or set mode to fast.');
     requireThat(mode!=='fast'||!options.include_corrections,'invalid_input','Use answer or keywords mode for revision history.');
     if(mode==='answer'||options.include_corrections||(strict&&options.as_of))return this.recall(actor,question,level,options);
     const domain=options.domain?canonical(options.domain):undefined;
+    const start=performance.now();let miss='';
     const overview=level===0&&!options.as_of&&/^(overview|profile|my profile|my overview|what do you (know|remember) about me)\??$/i.test(question.trim());
     const direct=await this.db.withVault(actor,true,async tx=>{
       const subject=options.subject_id??tx.self??tx.vault;
@@ -473,30 +490,30 @@ export class MemoryService {
       let directory:Topic[]|undefined,ids:string[],truncated=false;
       if(overview){
         const topics=await readView(tx,'overview');
-        if(!topics)return;
+        if(!topics){miss='view_unavailable';return;}
         const available=topics.filter(t=>t.subject_id===subject&&(!domain||t.domain===domain));
         directory=available.slice(0,limit);
         ids=directory.map(t=>t.sample);
         truncated=available.length>limit;
       }else{
         const index=await readView(tx,'context');
-        if(!index)return;
+        if(!index){miss='view_unavailable';return;}
         const date=options.as_of;
         const entries=index.filter(e=>e.subject_id===subject&&(!domain||e.domain===domain)&&
           (!date||((!e.valid_from||e.valid_from<=date)&&(!e.valid_to||date<e.valid_to))));
         const matches=rank(entries,question,strict);
-        if(!matches.length)return;
+        if(!matches.length){miss='no_match';return;}
         const selected=matches.slice(0,limit);
         ids=selected.map(e=>e.id);
         if(level===1)for(const item of selected)if(item.summary)summaries.set(item.id,item.summary);
         truncated=matches.length>limit;
       }
-      if(!ids.length)return;
+      if(!ids.length){miss='no_match';return;}
       const [rows,items]=await Promise.all([
         tx.find('claims',{where:{...scope,id:ids,status:['active','historical']},asOf:options.as_of}),
         tx.find('claim_evidence',{where:{claim_id:ids}})
       ]);
-      if(rows.length!==ids.length)return;
+      if(rows.length!==ids.length){miss='stale_view';return;}
       const ordered=new Map(rows.map(r=>[r.id,r]));
       const claims=ids.map(id=>{const {search_text,...claim}=claimRow(ordered.get(id));return claim;});
       const [sources,people]=await Promise.all([
@@ -506,38 +523,50 @@ export class MemoryService {
       const entities=markSelf(tx,people).map(({id,name,kind,is_self})=>({id,name,kind,is_self:Boolean(is_self)}));
       const evidence=sources.map(({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id})=>
         ({claim_id,source_id,quote,relation,kind,recorded_at,redacted,form_session_id}));
-      if(!claims.every(c=>sources.some(e=>e.claim_id===c.id&&evident(e))))return;
+      if(!claims.every(c=>sources.some(e=>e.claim_id===c.id&&evident(e)))){miss='missing_evidence';return;}
       const conflicts:string[]=[];
       const lines=claims.map(c=>summaries.get(c.id)??describe(c,entities.find(e=>e.id===c.object_id)?.name));
-      const predicates=unique(claims.map(c=>c.predicate));
-      for(const p of predicates){
-        const versions=claims.filter(c=>c.predicate===p&&c.status==='active');
-        if(new Set(versions.map(c=>json(c.value??c.object_id))).size>1)conflicts.push(`Multiple values for ${p}. Check dates and qualifiers before use.`);
-      }
+      // Values conflict when they share a predicate and qualifiers and their validity periods
+      // overlap. List items that differ by qualifier (medication 1 and 2) or by period do not.
+      // Historical claims are returned too (e.g. for as_of), so they take part.
+      const active=claims.filter(c=>c.status==='active'||c.status==='historical'),slot=(c:typeof active[number])=>json([c.predicate,c.qualifiers??{}]);
+      const overlap=(a:typeof active[number],b:typeof active[number])=>(!a.valid_from||!b.valid_to||a.valid_from<b.valid_to)&&(!b.valid_from||!a.valid_to||b.valid_from<a.valid_to);
+      const clashing=active.filter((a,i)=>active.some((b,j)=>j>i&&slot(a)===slot(b)&&json(a.value??a.object_id)!==json(b.value??b.object_id)&&overlap(a,b)));
+      for(const p of unique(clashing.map(c=>c.predicate)))conflicts.push(`Multiple values for ${p}. Check dates and qualifiers before use.`);
       return {mode:'fast',level,subject_id:subject,revision:tx.revision,topics:directory,
         answer:directory?directory.map(t=>`${t.domain} (${t.count}): ${t.predicates.join(', ')}`).join('\n'):lines.join('\n'),
         used_claim_ids:ids,claims,evidence,entities,truncated,missing_information:[],conflicts,
         guidance:'Verify current applicability, dates and qualifiers before reusing these matching records.'};
     });
+    searchStage('fast_view',start,question,direct?direct.claims.map(claim=>({claim})):[],
+      {requested_mode:mode,level,outcome:direct?'hit':'miss',miss_reason:miss||undefined,overview,truncated:direct?.truncated});
     if(direct)return direct;
     if(strict)return this.recall(actor,question,level,options);
     // Never widen a requested subject or call a model in explicit fast mode.
     const candidates=await this.keywords(actor,question,options);
     return {...candidates,level,missing_information:candidates.claims.length?[]:[question]};
   }
-  async recall(actor:Actor,question:string,level:number,options:{domain?:string;as_of?:string;include_corrections?:boolean}={}){
+  async recall(actor:Actor,question:string,level:number,options:{domain?:string;as_of?:string;include_corrections?:boolean;timezone?:string}={}){
     const words=tokens(question).slice(0,32);
     // Authorize before contacting the provider. Reuse the vector on a vault read retry.
     let embedding:number[]|undefined;
     const records=await this.db.withVault(actor,false,async tx=>{
       const status=options.include_corrections?{}:{status:['active','historical']};
       const filter:Query={where:{...status,...(options.domain?{domain:canonical(options.domain)}:{})},asOf:options.as_of};
+      let start=performance.now();
       const keyword=words.length?await tx.find('claims',{...filter,terms:words,limit:200}):[];
-      keyword.sort((a,b)=>words.filter(word=>b.search_tokens?.includes(word)).length-words.filter(word=>a.search_tokens?.includes(word)).length);
+      const matched=(row:any)=>words.filter(word=>row.search_tokens?.includes(word)).length;
+      keyword.sort((a,b)=>matched(b)-matched(a));
+      searchStage('recall.keyword',start,question,keyword.slice(0,60).map(claim=>({claim,score:matched(claim)})));
       embedding??=await this.ai.embed(question);
-      const semantic=await tx.semantic(embedding,this.embeddingVersion,filter,60),scores=new Map<string,{claim:any;score:number}>();
+      start=performance.now();
+      const hits=await tx.semantic(embedding,this.embeddingVersion,filter,60),semantic=hits.map(hit=>hit.data),scores=new Map<string,{claim:any;score:number}>();
+      searchStage('recall.semantic',start,question,hits.map(hit=>({claim:hit.data,score:hit.score})),{embedding_version:this.embeddingVersion});
+      start=performance.now();
       for(const list of [keyword.slice(0,60),semantic])for(const [index,claim] of list.entries()){const row=scores.get(claim.id)??{claim,score:0};row.score+=1/(61+index);scores.set(claim.id,row);}
-      const seeds=[...scores.values()].sort((a,b)=>b.score-a.score).slice(0,80).map(row=>row.claim);
+      const fused=[...scores.values()].sort((a,b)=>b.score-a.score),seeds=fused.slice(0,80).map(row=>row.claim);
+      searchStage('recall.fused',start,question,fused,{},{keyword_only:keyword.slice(0,60).filter(c=>!semantic.some(s=>s.id===c.id)).length,semantic_only:semantic.filter(s=>!keyword.slice(0,60).some(c=>c.id===s.id)).length});
+      start=performance.now();
       const self=tx.self?[{id:tx.self}]:await tx.find('entities',{where:{is_self:true}}),named=words.length?await tx.find('entities',{terms:words,limit:100}):[];
       const mentioned=named.filter(e=>[e.name,...e.aliases].some((label:string)=>label.length>2&&question.toLowerCase().includes(label.toLowerCase())));
       const nodes=new Set<string>([...self,...mentioned].map(e=>e.id));for(const c of seeds){nodes.add(c.subject_id);if(c.object_id)nodes.add(c.object_id);}
@@ -551,6 +580,7 @@ export class MemoryService {
       const neighbors=nodes.size?await tx.find('claims',{...filter,or:[{subject_id:[...nodes]},{object_id:[...nodes]}],orderBy:'recorded_at',descending:true,limit:201}):[];
       truncated ||= neighbors.length>200;
       const combined=[...new Map([...seeds,...neighbors.slice(0,200)].map(c=>[c.id,claimRow(c)])).values()];
+      searchStage('recall.graph',start,question,combined.slice(seeds.length).map(claim=>({claim})),{truncated},{nodes:nodes.size,seeds:seeds.length,combined:combined.length});
       if(!combined.length)return {claims:[],evidence:[],entities:[],truncated:false,revision:tx.revision};
       const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:combined.map(c=>c.id)}}));
       // Always include the asker (family member or single owner) so "I/me/my" resolves in every auth mode.
@@ -558,11 +588,14 @@ export class MemoryService {
       return {claims:combined,evidence:evidence.map(e=>({claim_id:e.claim_id,source_id:e.source_id,quote:e.quote,relation:e.relation,kind:e.kind,recorded_at:e.recorded_at,redacted:e.redacted})) as Evidence[],entities:markSelf(tx,entities).map(e=>({id:e.id,kind:e.kind,name:e.name,is_self:Boolean(e.is_self)})),truncated,revision:tx.revision};
     });
     if(!records.claims.length)return {answer:'I do not have remembered information supporting an answer.',claims:[],evidence:[],missing_information:[question],conflicts:[],level,truncated:false};
-    const answer=await this.ai.answer(question,level,[records],options.as_of);
+    const start=performance.now();
+    const answer=await this.ai.answer(question,level,[records],options.as_of??localDate(options.timezone));
     await this.db.withVault(actor,false,async tx=>requireThat(tx.revision===records.revision,'concurrent_change','Memory changed while preparing the answer. Retry recall.',409));
     const known=new Set(records.claims.map(c=>c.id));requireThat(answer.used_claim_ids.every(id=>known.has(id)),'invalid_citation','The answer cited an unavailable memory.',503);
     requireThat(answer.used_claim_ids.length||answer.missing_information.length,'ungrounded_answer','The answer needs supporting claims or missing-information gaps.',503);
     const used=new Set(answer.used_claim_ids),claims=records.claims.filter(c=>used.has(c.id)),entities=new Set(claims.flatMap(c=>[c.subject_id,c.object_id]).filter(Boolean));
+    searchStage('recall.answer',start,question,answer.used_claim_ids.map(id=>({claim:records.claims.find(c=>c.id===id)!})),
+      {missing_information:answer.missing_information.length>0,as_of:options.as_of??localDate(options.timezone)},{records:records.claims.length,conflicts:answer.conflicts.length});
     return {...answer,level,claims:claims.map(({search_text,...c})=>c),evidence:records.evidence.filter(e=>used.has(e.claim_id)),entities:records.entities.filter(e=>entities.has(e.id)),truncated:records.truncated};
   }
 }

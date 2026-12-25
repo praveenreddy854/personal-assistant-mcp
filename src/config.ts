@@ -18,7 +18,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     AZURE_OPENAI_EMBEDDING_DEPLOYMENT: z.string().optional(),
     EMBEDDING_VERSION: z.string().default('memory-embedding-v1'),
     SERVING_ENABLED: z.enum(['true','false']).default('false'),
-    AZURE_OPENAI_API_KEY: z.string().optional()
+    AZURE_OPENAI_API_KEY: z.string().optional(),
+    // Key-based connection string, or a resource ID resolved with Entra ID when no connection string is set.
+    APPLICATIONINSIGHTS_CONNECTION_STRING: z.string().optional(),
+    APPLICATIONINSIGHTS_RESOURCE_ID: z.string().optional(),
+    APPLICATIONINSIGHTS_AUTHENTICATION_STRING: z.string().optional(),
+    TELEMETRY_CONTENT: z.enum(['true','false']).default('true')
   });
   const c = schema.parse(env);
   const url = new URL(c.PUBLIC_URL);

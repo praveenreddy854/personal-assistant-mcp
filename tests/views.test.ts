@@ -133,6 +133,25 @@ it('defers questions about a different or unrecognized subject to semantic recal
   expect(slow).toHaveBeenCalledTimes(3);
 });
 
+it('answers birthday wordings from the view, including abbreviations and filler words',async()=>{
+  const {actor,self,ai,memory,lookup}=fixture();
+  ai.extractions.push(extraction(self,[{predicate:'birthday',value:'1991-05-21',quote:'1991-05-21',value_quote:'1991-05-21'}]));
+  await memory.remember(actor,'1991-05-21',context,randomUUID());
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({answer:'semantic'} as any);
+  for(const question of ['What is my DOB?','birthday','What is my date of birth?','What is my birthdate?'])
+    expect(await lookup(question),question).toMatchObject({mode:'fast',claims:[{predicate:'date_of_birth',value:'1991-05-21'}]});
+  expect(slow).not.toHaveBeenCalled();
+});
+
+it('does not answer from a value alone when the predicate is only filler words',async()=>{
+  const {actor,self,ai,memory,lookup}=fixture();
+  ai.extractions.push(extraction(self,[{predicate:'use',value:'Rust',quote:'Rust',value_quote:'Rust'}]));
+  await memory.remember(actor,'Rust',context,randomUUID());
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({answer:'semantic'} as any);
+  expect(await lookup('Rust')).toMatchObject({answer:'semantic'});
+  expect(slow).toHaveBeenCalledOnce();
+});
+
 it('never counts a claim value toward automatic question coverage',async()=>{
   const {actor,self,ai,memory,lookup}=fixture();
   ai.extractions.push(extraction(self,[{predicate:'preferred_assistant_name',value:'Sam',quote:'Sam',value_quote:'Sam'}]));

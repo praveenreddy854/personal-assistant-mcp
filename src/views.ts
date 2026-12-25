@@ -89,11 +89,14 @@ export async function readView<K extends keyof Layers>(tx:Tx,layer:K):Promise<La
 const synonyms:Record<string,string[]>={
   programming:['engineering','development'],language:['stack'],occupation:['job','profession'],
   model:['device','equipment'],device:['model','equipment'],
-  job:['occupation'],birthday:['birth'],dob:['birth'],car:['vehicle'],vehicle:['car'],medication:['medicine'],
+  job:['occupation'],birthday:['birth'],birthdate:['birth'],dob:['birth'],car:['vehicle'],vehicle:['car'],medication:['medicine'],
   medicine:['medication'],live:['residence'],residence:['address'],address:['residence'],preferred:['preference']
 };
 // Collective and second-person questions (our, you) are not about the signed-in member alone.
 const complex=/\b(your|theirs|yours|you|we|our|ours|us|they|them|he|she|who|whose|why|how|compare|calculate|difference|since|before|after|between|when|currently|previously|current|latest|last|history|corrected|changed|should|recommend|not|never|except|without|wife|spouse|partner|daughter|son|child|children|husband|family|mother|father|their|his|her)\b/i;
+
+// Words that name a whole predicate on their own, e.g. "DOB" for date_of_birth.
+const names:Record<string,string>={dob:'date_of_birth',birthday:'date_of_birth',birthdate:'date_of_birth'};
 
 export function rank(entries:Entry[],question:string,strict:boolean) {
   const words=terms(question.replace(/\bwhere (?:do i|did i) live\b/i,'residence'));
@@ -110,8 +113,12 @@ export function rank(entries:Entry[],question:string,strict:boolean) {
     // cannot establish that the predicate answers a personal question.
     const asksForModel=words.length===1&&keys.length===2&&keys[0]===words[0]&&
       keys[1]==='model'&&/\bdo i use\b/i.test(question);
-    const predicateCovered=keys.every(key=>words.some(word=>
-      key===word||(Object.hasOwn(synonyms,word)&&synonyms[word]!.includes(key))));
+    // Filler words in a predicate ("of" in date_of_birth) need not appear in the question.
+    // A predicate made only of filler words (e.g. "use") cannot be covered; a matching value is not enough.
+    const meaningful=keys.filter(key=>!skip.has(key));
+    const predicateCovered=words.some(word=>Object.hasOwn(names,word)&&names[word]===e.predicate)||
+      meaningful.length>0&&meaningful.every(key=>words.some(word=>
+        key===word||(Object.hasOwn(synonyms,word)&&synonyms[word]!.includes(key))));
     let score=0;
     const matched:string[]=[];
     for(const word of words){

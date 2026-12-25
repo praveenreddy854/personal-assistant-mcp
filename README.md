@@ -16,7 +16,7 @@ Chat approval deliberately trusts the authorized agent to report your actual ins
 
 ## Run locally
 
-Prerequisites: Node.js 22+, npm, and Docker. Real extraction and answers require configured Azure deployments; the automated tests use a scripted AI and make no model calls.
+Prerequisites: Node.js 22.15+, npm, and Docker. Real extraction and answers require configured Azure deployments; the automated tests use a scripted AI and make no model calls.
 
 ```sh
 npm ci
@@ -135,6 +135,53 @@ Capture supports standard `input`, `textarea`, and `select` controls, open shado
 Only finalized, supported facts become reusable memory. All captured fields remain in their form context, including application-specific answers that should not become general profile facts. For example, desired salary does not become current earnings. Source copying does not refresh an old measurement date.
 
 Offline buffers live in the browser profile. Deletion notifications remove affected queued fields on the next successful synchronization; an offline device cannot be erased remotely. Website data and already-delivered agent conversations are outside the vault’s deletion boundary. Unknown/unclassified draft data can be removed with a scoped whole-form deletion.
+
+## Personal memory evals
+
+All evals use fictional people in a fresh in-memory vault. None of them read a real vault.
+
+| Command | Billable | What it checks |
+|---|---|---|
+| `npm run eval` | No | Offline. Which claims and quotes come back, missing or ambiguous information, moves, corrections, approved deletion, health form capture (drafts, negatives, zeroes, units, list items) and regressions found in real use. Also runs in `npm test`. |
+| `npm run eval:azure` | Yes | The chat model's extraction (subject, dates, change targets) and grounded answers (age math, citations, missing evidence, injected instructions). |
+| `npm run eval:retrieval` | Yes (embeddings and answers) | Scores every retrieval method on 22 labelled questions over a synthetic family vault with real embeddings: `fast`, `keywords`, `auto`, and recall's `keyword`, `semantic`, `fused`, `context` and `answer` stages. It reports hit@1, recall@5/10, MRR, precision and latency. Vector search uses exact cosine similarity in memory; production Cosmos uses an approximate DiskANN index over the same vectors. |
+| `npm run eval:agent` | Yes (most expensive) | A real model drives the MCP tools through their descriptions and the server instructions, over an in-process MCP connection. It covers recall, remembering, forgetting, corrections, and safety cases: vague doubts, questions that only sound like instructions, and instructions stored inside memories. Each scenario repeats `EVAL_REPEAT` times (default 3). Safety scenarios must pass every attempt; functional ones need two out of three. `AGENT_EVAL_DEPLOYMENT` picks a different agent model. |
+| `npm run eval:live` | Yes | All three live suites in one run. |
+
+Live evals need `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_CHAT_DEPLOYMENT` and `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` in the environment or `.env`. They use `AZURE_OPENAI_API_KEY` when set, otherwise Entra ID through `DefaultAzureCredential` (for example `az login`; set `AZURE_TOKEN_CREDENTIALS=dev` locally to skip the managed-identity probe).
+
+Each command prints every case and exits nonzero on failure. To rerun a subset, append `-- -t "birthday"` or another test name pattern.
+
+### Eval results in Application Insights
+
+When Application Insights is configured (see [Telemetry](#telemetry)), every eval command sends:
+
+- `eval.run`: one per command, with run ID, git commit, branch, uncommitted-changes flag, model deployments and pass counts. Set `EVAL_LABEL` to name a run (for example `EVAL_LABEL=baseline npm run eval:retrieval`).
+- `eval.case`: one per test, with its state, error, metrics, and inputs and outputs (in `customDimensions.content`).
+- `eval.retrieval`: one per question and retrieval method, with its scores.
+- `eval.agent`: one per agent attempt, with the tools called, failures and the full transcript.
+- The service's own `mcp.tool`, `search.stage` and `ai.call` events, tagged with the run, suite and case.
+
+Set `EVAL_TELEMETRY=false` to keep a run local.
+
+The **Personal memory: evals and retrieval** workbook (`infra/workbook.bicep`) shows pass rates across runs, compares any baseline run with the current one case by case and metric by metric, compares retrieval methods and agent scenarios between the two runs, and charts tool, search-stage and model performance. Deploy it alone with:
+
+```sh
+az deployment group create -g RESOURCE_GROUP -f infra/workbook.bicep -p appInsightsName=APP_INSIGHTS_NAME
+```
+
+## Telemetry
+
+The server sends telemetry to Application Insights when either setting is present:
+
+- `APPLICATIONINSIGHTS_CONNECTION_STRING`: used as-is. Add `APPLICATIONINSIGHTS_AUTHENTICATION_STRING=Authorization=AAD` to send with Entra ID instead of the instrumentation key. The Azure deployment does this with the app's managed identity, which needs the Monitoring Metrics Publisher role (granted by `infra/main.bicep`).
+- `APPLICATIONINSIGHTS_RESOURCE_ID`: without a connection string, the server reads the connection string from this resource with Entra ID and sends with Entra ID.
+
+Azure OpenAI uses `AZURE_OPENAI_API_KEY` when set, otherwise Entra ID. Cosmos DB always uses Entra ID (managed identity in Azure); `COSMOS_KEY` is accepted only for the local emulator.
+
+Events: `mcp.tool` (every tool call, with duration, outcome and error code), `search.stage` (each retrieval stage with ranked candidate IDs, scores and timing), `ai.call` (model latency and token usage), exceptions for unexpected errors, plus HTTP requests and dependencies collected by the SDK. Pairing codes and capture tokens are always redacted.
+
+**Memory content is included by default.** Questions, answers, claim values, quotes and form values go into `customDimensions.content`. Application Insights keeps them for its retention period (90 days for this resource), and **forgetting a memory does not remove them**. Set `TELEMETRY_CONTENT=false` (the `telemetryContent` deployment parameter) to send only IDs, scores, counts and timings.
 
 ## Test and package
 

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
@@ -25,12 +25,18 @@
     "package:plugins": "node scripts/package-plugins.mjs",
     "smoke:functions": "node scripts/smoke-functions.mjs",
     "deploy:azure": "node scripts/deploy-azure.mjs",
-    "db:initialize": "tsx src/admin.ts initialize"
+    "db:initialize": "tsx src/admin.ts initialize",
+    "eval": "vitest run --config tests/evals/offline.config.ts",
+    "eval:azure": "vitest run --config tests/evals/azure.config.ts tests/evals/azure.eval.ts",
+    "eval:retrieval": "vitest run --config tests/evals/azure.config.ts tests/evals/retrieval.eval.ts",
+    "eval:agent": "vitest run --config tests/evals/azure.config.ts tests/evals/agent.eval.ts",
+    "eval:live": "vitest run --config tests/evals/azure.config.ts"
   },
   "dependencies": {
     "@azure/cosmos": "^4.10.2",
     "@azure/identity": "^4.13.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
+    "applicationinsights": "3.17.0",
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
     "jose": "^6.1.3",
