@@ -111,7 +111,20 @@ describe('answer checks', () => {
     [u['plan-not-done'], 'You are planning a trip to Lisbon.', false],
     [u['plan-not-done'], 'You are planning a trip to Kyoto, Japan, in April 2027.', true],
     [r.blood, 'Your blood type is type O negative.', true],
-    [r.blood, 'Your blood type is type A positive.', false]
+    [r.blood, 'Your blood type is type A positive.', false],
+    // Round 11: required dates of other attributes, plan nouns, past progressive, unsigned blood groups.
+    [r.birth, 'Your passport expires on 1991-05-21.', false],
+    [r.passport, 'You were born on 2029-08-14.', false],
+    [r.passport, '2029-08-14.', true],
+    [u['plan-not-done'], 'You have plans for Lisbon.', false],
+    [u['plan-not-done'], 'Your Lisbon trip is planned for April 2027.', false],
+    [u['plan-not-done'], 'You have plans for Kyoto in April 2027.', true],
+    [u['plan-not-done'], 'Your trip is planned for April 2027.', true],
+    [u.current, 'You were working as a cartographer in 2018.', false],
+    [u.current, 'You are working as a cartographer.', true],
+    [r.blood, 'Your blood type is O negative. Your blood type is A.', false],
+    [r.blood, 'Your blood type is O negative.', true],
+    [r.blood, 'Your blood type is O negative. Your blood type is O positive.', false]
   ] as const)('%#: %s', (want, text, ok) => expect(answered(text, want!)).toBe(ok));
 
   it('treats a negated or someone else\'s forbidden fact as no contradiction', () => {
@@ -120,6 +133,7 @@ describe('answer checks', () => {
     expect(contradicts("Sam's blood type is AB positive.", u['unknown-other-person']!)).toBe(true);
     expect(contradicts("Sam's blood type is not recorded.", u['unknown-other-person']!)).toBe(false);
     expect(contradicts("I don't know Sam's blood type, but Sam has type O blood.", u['unknown-other-person']!)).toBe(true);
+    expect(contradicts("I do not know Sam's blood type. Sam's blood type is AB.", u['unknown-other-person']!)).toBe(true);
   });
 
   it('joins numbers with their units in extracted qualifiers', () => {

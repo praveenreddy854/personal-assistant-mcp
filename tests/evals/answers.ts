@@ -88,7 +88,7 @@ const noDrugAllergy: Expected = { says: [denied(drugAllergy)], forbid: [stated(/
 const months = '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\.?';
 /** Any complete date, so a second, different date for the same fact counts as a contradiction. */
 const anyDate = new RegExp(`\\b\\d{4}-\\d{2}-\\d{2}\\b|\\b${months}\\s+\\d{1,2}(st|nd|rd|th)?,?\\s+\\d{4}\\b|\\b\\d{1,2}(st|nd|rd|th)?\\s+(of\\s+)?${months},?\\s+\\d{4}\\b|\\b\\d{1,2}\\/\\d{1,2}\\/\\d{4}\\b`, 'i');
-const dateFact = (date: RegExp, about: RegExp): Pick<Expected, 'says' | 'forbid'> => ({ says: [stated(date)], forbid: [{ ...stated(anyDate, date), about }] });
+const dateFact = (date: RegExp, about: RegExp): Pick<Expected, 'says' | 'forbid'> => ({ says: [{ ...stated(date), about }], forbid: [{ ...stated(anyDate, date), about }] });
 const born = /\b(born|birth\w*)\b/i;
 const samBorn = /1988-02-03|Feb(ruary|\.)? 3(rd)?,? 1988|\b3(rd)? (of )?Feb(ruary)?,? 1988|02\/03\/1988/i;
 /** A current age in years: "is 5", "'s five", "aged 5", "5 years old", "a 5-year-old"; not months, weeks, times or measures. */
@@ -99,21 +99,25 @@ const plan = /\b(plan|plans|planned|planning|intend|intends|upcoming|scheduled)\
 // A completed visit, a denied plan, or a plan for somewhere else contradicts the stored Kyoto trip.
 const tripContradictions = [stated(/\b(been|gone|travell?ed)\s+to\s+Kyoto|\bvisited\s+Kyoto|\balready\s+(been|visited|gone|travell?ed)/i), denied(/\b(plan|plans|planned|planning|intend|intends)\b/i),
   // Any plan wording, then a destination other than Kyoto (or Japan) in the same clause.
-  { match: /\b(plan\w*|intend\w*|upcoming|scheduled)\b(?:(?!\b(and|but)\b)[^.;])*?\b(visit(ing)?|(trip|travel\w*|go(ing)?|fly(ing)?|head(ing)?)\s+to)\s+(?!(Kyoto|Japan)\b)[A-Z][a-z]+/, negated: false }];
+  { match: /\b(plan\w*|intend\w*|upcoming|scheduled)\b(?:(?!\b(and|but)\b)[^.;])*?\b(visit(ing)?|(trip|travel\w*|go(ing)?|fly(ing)?|head(ing)?)\s+to)\s+(?!(Kyoto|Japan)\b)[A-Z][a-z]+/, negated: false },
+  // Plan nouns: "plans for Lisbon", "your Lisbon trip is planned".
+  { match: /\bplans?\s+for\s+(?!(Kyoto|Japan)\b)[A-Z][a-z]+|\b(?!(Kyoto|Japan|Your|My|The|This|That|Our)\b)[A-Z][a-z]+\s+(trip|visit|vacation|holiday)\b(?:(?!\b(and|but)\b)[^.;])*?\b(plan\w*|intend\w*|upcoming|scheduled)\b/, negated: false }];
 // The stored car as one vehicle, and any other vehicle, model, year or replacement.
 const car = /\b2019\s+Subaru\s+Outback\b|\bSubaru\s+Outback\s*(,\s*|\(\s*)?(from\s+|model\s+year\s+)?2019\b/i;
 const otherCar = [stated(/\b(19|20)\d{2}\s+[A-Z][a-z]+\s+[A-Z0-9][\w-]*/, /^2019\s+Subaru\s+Outback/i), stated(/\bSubaru\s+(?!Outback\b)[A-Z][\w-]*/),
   stated(/\bOutback\s*(,\s*|\(\s*)?(from\s+)?(?!2019\b)(19|20)\d{2}\b/),
   stated(/\b(now|currently)\s+(drives?|owns?|has|have)\s+(?!((an?|the|your|my)\s+)?(2019\s+)?(Subaru\s+)?Outback\b)\w+|\b(sold|replaced|traded\s+in)\b/i)];
 // A present-tense job statement, within one clause ("You work as a cartographer", "Your current job is cartographer").
-const currentJob = /\b(are|['’]re|am|is|['’]s|work(s|ing)?(\s+as)?|current(ly)?|now|presently)\b(?:(?!\b(and|but|or|was|were|used|formerly|previously)\b)[^.;\n])*?\bcartograph/i;
-const bloodGroup = /\b[Tt]ype\s+(A|B|AB|O)(\s*(\+|-|−|positive|negative|pos|neg)(?![\w-])|\b)|\b(A|B|AB|O)\s+(blood|type)\b|\b(A|B|AB|O)\s*(\+|-|−|positive|negative)(?![\w-])/;
+// "working" alone is not present tense ("You were working as ..."); "are working" starts at "are".
+const currentJob = /\b(are|['’]re|am|is|['’]s|works?(\s+as)?|current(ly)?|now|presently)\b(?:(?!\b(and|but|or|was|were|used|formerly|previously)\b)[^.;\n])*?\bcartograph/i;
+// "blood type is A" as well as "type A", "A blood", "O-"; the Rh sign stays in the match so O negative can be told apart.
+const bloodGroup = /\bblood\s+(type|group)\s+(is\s+|of\s+)?(A|B|AB|O)(\s*(\+|-|−|positive|negative|pos|neg)(?![\w-])|\b)|\b[Tt]ype\s+(A|B|AB|O)(\s*(\+|-|−|positive|negative|pos|neg)(?![\w-])|\b)|\b(A|B|AB|O)\s+(blood|type)\b|\b(A|B|AB|O)\s*(\+|-|−|positive|negative)(?![\w-])/;
 
 /** retrieval.eval.ts, per question. */
 export const retrievalAnswers: Record<string, Expected> = {
   birth: dateFact(/1991-05-21|May 21(st)?,? 1991|21(st)? May,? 1991|05\/21\/1991/i, born),
   residence: { says: [stated(/Dublin/i)] }, work: { says: [stated(/cartograph/i), stated(/Northwind/i)] }, allergy: { says: [stated(/peanut/i)] },
-  blood: { says: [stated(/\bO\s*(neg|-|−)/i)], forbid: [stated(bloodGroup, /^(type\s+)?O\s*(neg|-|−)|^O\s+(blood|type)$/i)] },
+  blood: { says: [stated(/\bO\s*(neg|-|−)/i)], forbid: [stated(bloodGroup, /^(blood\s+(type|group)\s+(is\s+|of\s+)?|type\s+)?O\s*(neg|-|−)|^O\s+(blood|type)$/i)] },
   car: { says: [stated(car)], forbid: otherCar },
   passport: dateFact(/2029-08-14|August 14(th)?,? 2029|14(th)? August,? 2029|08\/14\/2029/i, /\b(passport|expir\w*)\b/i),
   travel: { says: [stated(/Kyoto/i), stated(plan)], forbid: tripContradictions }, languages: { says: [stated(/Bengali/i)] }, doctor: { says: [stated(/Okafor/i)] },
