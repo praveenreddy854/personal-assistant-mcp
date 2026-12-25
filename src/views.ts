@@ -92,7 +92,8 @@ const synonyms:Record<string,string[]>={
   job:['occupation'],birthday:['birth'],birthdate:['birth'],dob:['birth'],car:['vehicle'],vehicle:['car'],medication:['medicine'],
   medicine:['medication'],live:['residence'],residence:['address'],address:['residence'],preferred:['preference']
 };
-const complex=/\b(your|theirs|yours|he|she|who|whose|why|how|compare|calculate|difference|since|before|after|between|when|currently|previously|current|latest|last|history|corrected|changed|should|recommend|not|never|except|without|wife|spouse|partner|daughter|son|child|children|husband|family|mother|father|their|his|her)\b/i;
+// Collective and second-person questions (our, you) are not about the signed-in member alone.
+const complex=/\b(your|theirs|yours|you|we|our|ours|us|they|them|he|she|who|whose|why|how|compare|calculate|difference|since|before|after|between|when|currently|previously|current|latest|last|history|corrected|changed|should|recommend|not|never|except|without|wife|spouse|partner|daughter|son|child|children|husband|family|mother|father|their|his|her)\b/i;
 
 // Words that name a whole predicate on their own, e.g. "DOB" for date_of_birth.
 const names:Record<string,string>={dob:'date_of_birth',birthday:'date_of_birth',birthdate:'date_of_birth'};
