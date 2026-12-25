@@ -332,10 +332,15 @@ export class MemoryService {
   /** Receipt replay: remove forgotten answers from restored form text, even when the forgotten claims predate the backup. */
   async redactFieldLines(tx:Tx,refs:{session_id:string;field_key:string}[]){
     const sources=refs.length?await tx.find('sources',{where:{form_session_id:unique(refs.map(r=>r.session_id))}}):[];
+    const redacted=[];
     for(const source of sources){
       const spans=refs.filter(r=>r.session_id===source.form_session_id).flatMap(r=>fieldLine(source.text,r.field_key)??[]);
-      if(spans.length)await this.redactSource(tx,source.id,source.text,spans,new Set());
+      if(spans.length){await this.redactSource(tx,source.id,source.text,spans,new Set());redacted.push(source.id);}
     }
+    // Restored evidence can differ from the original forget. Remove claims left without intact support.
+    const ids=redacted.length?unique((await tx.find('claim_evidence',{where:{source_id:redacted,relation:'supports'}})).map(e=>e.claim_id as string)):[];
+    const supports=ids.length?await tx.find('claim_evidence',{where:{claim_id:ids,relation:'supports'}}):[];
+    await this.removeClaims(tx,ids.filter(id=>!supports.some(e=>e.claim_id===id&&evident(e))));
   }
   private async cleanupEntities(tx:Tx,ids:string[]){
     for(const id of unique(ids.filter(Boolean))){
