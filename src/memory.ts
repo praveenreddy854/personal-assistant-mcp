@@ -89,9 +89,12 @@ export class MemoryService {
           corrections:changes('correction'),transitions:changes('transition'),retractions:changes('retraction'),context_claims:snapshot.claims.length},
         {text:source.text,extraction});
       if(extraction.clarification){
-        const result={status:'needs_clarification',question:extraction.clarification};step='commit';
-        await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);requireThat(row&&!row.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);await tx.set('operations',key,{result,lease_until:null});});
-        writeStage('result',begun,{source_kind:source.kind,outcome:result.status});return result;
+        const result={status:'needs_clarification',question:extraction.clarification};step='commit';let replayed=false;
+        const stored=await this.db.withVault(actor,true,async tx=>{replayed=false;const row=await tx.get('operations',key);requireThat(row&&!row.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);
+          // Another attempt finished this request after this lease expired; keep its result, which it already reported.
+          if(row.result.status!=='processing'){replayed=true;return row.result;}
+          await tx.set('operations',key,{result,lease_until:null});return result;});
+        if(!replayed)writeStage('result',begun,{source_kind:source.kind,outcome:result.status});return stored;
       }
       requireThat(extraction.claims.length||source.kind==='form','no_supported_claims','No source-supported facts could be extracted.');
       snapshot=await this.db.withVault(actor,false,async tx=>{
