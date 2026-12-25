@@ -2,6 +2,7 @@ import { beforeAll,afterAll,beforeEach,afterEach,it,expect } from 'vitest';
 import type { Database } from '../src/db.js';
 import { randomUUID } from 'node:crypto';
 import { context,extraction,fixture,setupDatabase,rows } from './helpers.js';
+import { fieldId } from '../src/db.js';
 import type { Field } from '../src/models.js';
 import { ReceiptSchema,reapplyDeletionReceipt } from '../src/restore.js';
 let admin:Database,f:Awaited<ReturnType<typeof fixture>>;
@@ -394,4 +395,21 @@ it('does not count evidence redacted by an earlier forget as support when discar
   await f.memory.decide(f.actor,forget.proposal_id,'approve','Forget asthma');
   const discard=await f.memory.proposeDiscardForm(f.actor,second.session.session_id,'Discard the second form') as any;
   expect(discard.preview.claims_losing_all_evidence.map((c:any)=>c.id)).toContain(diabetes);
+});
+it('prefers the receipt group over an older group on a restored field',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'medication',value:'Aspirin',quote:'Aspirin',value_quote:'Aspirin'}]));
+  const saved=await f.memory.remember(f.actor,'Aspirin',context,randomUUID()) as any;
+  const session=await paired(),older='e'.repeat(64),current='f'.repeat(64),field={...event('Aspirin',1,'Medication'),field_group:current};
+  await f.forms.capture(session.capture_token,{events:[field]});
+  const pending=await f.memory.proposeForget(f.actor,saved.claim_ids,'Forget medication');
+  const result=await f.memory.decide(f.actor,pending.proposal_id,'approve','Forget medication') as any;
+  const receipt=ReceiptSchema.parse((await rows(f,'deletion_receipts',{where:{id:result.receipt_id}}))[0]);
+  // A backup taken before the control was renamed restores the field with its older group.
+  const id=fieldId(session.session_id,field.field_key);
+  await f.db.withVault(f.actor,true,async tx=>{
+    await tx.remove('field_tombstones',id);
+    await tx.put('form_fields',id,{session_id:session.session_id,field_key:field.field_key,field_group:older,label:'Medication',removed:false,value:'Aspirin',input_type:'text',page_path:'/intake',origin:'user',clocks:{},revision:1,observed_at:field.observed_at});
+  });
+  await reapplyDeletionReceipt(f.db,receipt);
+  expect((await rows(f,'field_tombstones')).map(t=>t.field_group)).toEqual([current]);
 });
