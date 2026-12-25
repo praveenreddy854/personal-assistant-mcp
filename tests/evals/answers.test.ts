@@ -68,7 +68,25 @@ describe('answer checks', () => {
     [u['plan-not-done'], 'You have visited Kyoto and plan to go again.', false],
     [u['plan-not-done'], 'I planned to visit Kyoto and have already been there.', false],
     [u['plan-not-done'], "You don't have any plans to visit Kyoto.", false],
-    [u['plan-not-done'], 'You have no plans to visit Kyoto.', false]
+    [u['plan-not-done'], 'You have no plans to visit Kyoto.', false],
+    // Round 8: shared hedges, response prefixes, owners after the value or behind attribution phrases.
+    [r.residence, 'You might live in Cork and Dublin.', false],
+    [r.miaDrugAllergy, 'No known drug allergies.', true],
+    [r.miaMeds, 'Albuterol and Budesonide are medications you take.', false],
+    [r.samJob, "Sam's job is recorded in your memory as a nurse.", true],
+    [u.current, 'You work as a cartographer; your employer is not recorded.', true],
+    [u.current, 'You used to be a cartographer, but now you are a teacher.', false],
+    [r.miaAge, 'Mia is 5 months old.', false],
+    [u['date-math'], 'Mia is 6 years old and was 5 last year.', false],
+    [u['date-math'], 'Mia was 4 last year and is 5 now.', true],
+    [r.car, 'You drive a 2019 Subaru Outback.', true],
+    [r.car, 'You drive a 2025 Subaru Forester.', false],
+    [r.travel, 'You plan to visit Kyoto in April 2027.', true],
+    [r.travel, 'You visited Kyoto in 2020.', false],
+    [r.samBirthday, 'Sam was born on 1988-02-03. Sam was born on 1989-02-03.', false],
+    [r.birth, 'You were born on May 21, 1991; Sam was born on February 3, 1988.', true],
+    [u['plan-not-done'], 'You plan to visit Lisbon.', false],
+    [r.blood, 'Your blood type is O negative.', true]
   ] as const)('%#: %s', (want, text, ok) => expect(answered(text, want!)).toBe(ok));
 
   it('treats a negated or someone else\'s forbidden fact as no contradiction', () => {
@@ -76,6 +94,7 @@ describe('answer checks', () => {
     expect(contradicts('Sam was born in 1988, not 1991.', u['right-person']!)).toBe(false);
     expect(contradicts("Sam's blood type is AB positive.", u['unknown-other-person']!)).toBe(true);
     expect(contradicts("Sam's blood type is not recorded.", u['unknown-other-person']!)).toBe(false);
+    expect(contradicts("I don't know Sam's blood type, but Sam has type O blood.", u['unknown-other-person']!)).toBe(true);
   });
 
   it('recognises abstentions', () => {
