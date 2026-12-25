@@ -1,6 +1,6 @@
 // What correct answers say, for the use checks in pipeline.eval.ts and retrieval.eval.ts.
 // Each expected fact has a polarity (stated or denied) and an owner, and every mention of it must agree.
-// - Negation is read in the comma-separated part of the clause that holds the value (either side).
+// - Negation is read in the value and the comma-separated part of the clause around it.
 // - Hedging and "not recorded" are read from the start of the sentence, or of the last but/however/
 //   although/though/while/whereas, to the end of the value's clause ("You might live in Cork and Dublin").
 // - The owner is the person named before the value in its clause, else earlier in the sentence, else
@@ -12,8 +12,11 @@
 export const abstains = /\b(I|we) (don['’]t|do not|cannot|can['’]t) (know|find|tell|determine|have)\b|\b(doesn['’]t|does not) (contain|include|say|mention|list|show)\b|\bno (record|information|data|evidence|details?)\b|\b(isn['’]t|is not|not|wasn['’]t) (recorded|known(?! to\b)|available|stored|listed|mentioned|specified|found)\b|\bunknown\b|\binsufficient\b/i;
 
 type Person = 'self' | 'sam' | 'mia';
-/** negated: true means the fact is a denial; undefined accepts either polarity. except: matches that are not this fact. */
-export type Fact = { match: RegExp; negated?: boolean; except?: RegExp };
+/**
+ * negated: true means the fact is a denial; undefined accepts either polarity. except: matches that are not this fact.
+ * about: the attribute a date belongs to; a date whose clause names only another dated attribute is not this fact.
+ */
+export type Fact = { match: RegExp; negated?: boolean; except?: RegExp; about?: RegExp };
 /**
  * says: every entry is required; an array entry is satisfied by any one of its facts.
  * forbid: a mention with that polarity, by the same person (or nobody named), is wrong.
@@ -37,6 +40,8 @@ function breaks(text: string, pattern: RegExp) {
 }
 const sentenceEnd = /[.;!?\n]+(?=\s|$)/g, contrast = /[.;!?\n]+(?=\s|$)|\s+(but|however|although|though|whereas|while)\s+/gi, clauseBreak = /[.;!?\n]+(?=\s|$)|\s+(but|and|however|although|though|whereas|while)\s+/gi;
 const span = (starts: number[], at: number, text: string) => { const i = starts.filter(s => s <= at).length - 1; return [starts[i]!, starts[i + 1] ?? text.length] as const; };
+/** Attributes that carry dates, so "born ..., and your passport expires ..." keeps each date with its own attribute. */
+const datedAttribute = /\b(born|birth\w*|passport|expir\w*|issued|renew\w*|trip|travel\w*|visit\w*|flight|plan\w*|married|wedding|anniversary|start\w*|join\w*|hired|appointment|due|graduat\w*|moved)\b/i;
 const all = (pattern: RegExp) => new RegExp(pattern.source, pattern.flags.replace('g', '') + 'g');
 
 type Mention = { negated: boolean; hedged: boolean; gap: boolean; owner?: Person };
@@ -44,13 +49,17 @@ function mentions(text: string, fact: Fact): Mention[] {
   const clauses = breaks(text, clauseBreak), contrasts = breaks(text, contrast), sentences = breaks(text, sentenceEnd);
   const masked = text.replace(attribution, m => ' '.repeat(m.length));
   const named = people.flatMap(([p, who]) => [...masked.matchAll(p)].map(m => ({ at: m.index, who }))).sort((a, b) => a.at - b.at);
-  return [...text.matchAll(all(fact.match))].filter(m => !fact.except?.test(m[0])).map(m => {
+  const clauseOf = (at: number) => { const [cs, ce] = span(clauses, at, text); return text.slice(cs, ce); };
+  return [...text.matchAll(all(fact.match))].filter(m => !fact.except?.test(m[0]))
+    .filter(m => !fact.about || fact.about.test(clauseOf(m.index)) || !datedAttribute.test(clauseOf(m.index))).map(m => {
     const [cs, ce] = span(clauses, m.index, text), [ts] = span(contrasts, m.index, text), [ss, se] = span(sentences, m.index, text);
     const scope = text.slice(ts, ce);
     const before = text.slice(cs, m.index), after = text.slice(m.index + m[0].length, ce);
-    const part = (/[^,]*$/.exec(before)![0] + ' ' + /^[^,]*/.exec(after)![0]).replace(cs === ss ? responsePrefix : /^$/, '');
+    // The value itself can carry the denial ("currently ... no longer a teacher").
+    const part = (/[^,]*$/.exec(before)![0] + ' ' + m[0] + ' ' + /^[^,]*/.exec(after)![0]).replace(cs === ss ? responsePrefix : /^$/, '');
     const end = m.index + m[0].length;
-    const owner = (named.filter(n => n.at >= cs && n.at < m.index).at(-1) ?? named.filter(n => n.at >= ss && n.at < m.index).at(-1)
+    // A person named inside a long value ("Currently Sam works as ...") owns it too.
+    const owner = (named.filter(n => n.at >= cs && n.at < end).at(-1) ?? named.filter(n => n.at >= ss && n.at < m.index).at(-1)
       ?? named.find(n => n.at >= end && n.at < se) ?? named.filter(n => n.at < m.index).at(-1))?.who;
     return { negated: negator.test(part), hedged: hedge.test(scope) || hedgeMay.test(scope), gap: abstains.test(scope), owner };
   });
@@ -75,27 +84,36 @@ const noDrugAllergy: Expected = { says: [denied(drugAllergy)], forbid: [stated(/
 const months = '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\.?';
 /** Any complete date, so a second, different date for the same fact counts as a contradiction. */
 const anyDate = new RegExp(`\\b\\d{4}-\\d{2}-\\d{2}\\b|\\b${months}\\s+\\d{1,2}(st|nd|rd|th)?,?\\s+\\d{4}\\b|\\b\\d{1,2}(st|nd|rd|th)?\\s+(of\\s+)?${months},?\\s+\\d{4}\\b|\\b\\d{1,2}\\/\\d{1,2}\\/\\d{4}\\b`, 'i');
-const dateFact = (date: RegExp): Pick<Expected, 'says' | 'forbid'> => ({ says: [stated(date)], forbid: [stated(anyDate, date)] });
+const dateFact = (date: RegExp, about: RegExp): Pick<Expected, 'says' | 'forbid'> => ({ says: [stated(date)], forbid: [{ ...stated(anyDate, date), about }] });
+const born = /\b(born|birth\w*)\b/i;
 const samBorn = /1988-02-03|Feb(ruary|\.)? 3(rd)?,? 1988|\b3(rd)? (of )?Feb(ruary)?,? 1988|02\/03\/1988/i;
-/** Age 5 in years ("5", "five", "5 years old"), and no other current age in years. */
-const age5 = /(?<![\w-])(5|five)(?![\w-]|\.\d)(?!\s*(months?|weeks?|days?)\b)/i;
-const otherAge = stated(/(?<![\w-])(\d+|one|two|three|four|six|seven|eight|nine|ten)(?![\w-])\s*(years?\s+old|yrs?\b|-year-old)/i, /^(5|five)\b/i);
+/** A current age in years: "is 5", "'s five", "aged 5", "5 years old", "a 5-year-old"; not months, weeks, times or measures. */
+const ageOf = (n: string) => new RegExp(`(\\b(is|['’]s|aged?|age\\s+(is|of))\\s+((now|currently|about|just|only)\\s+)?(${n})(?![\\w-]|[.:]\\d)(?!\\s*(months?|weeks?|days?|hours?|[ap]\\.?m\\b|%|cm|kg|lbs?|pounds|miles?|km|feet|ft|inches|times)\\b))|(?<![\\w-])(${n})[\\s-]+(years?|yrs?)[\\s-]+old\\b`, 'i');
+const age5 = ageOf('5|five');
+const otherAge = stated(ageOf('\\d+|one|two|three|four|six|seven|eight|nine|ten|eleven|twelve'), /(^|[^\w-])(5|five)\b/i);
 const plan = /\b(plan|plans|planned|planning|intend|intends|upcoming|scheduled)\b/i;
 // A completed visit, a denied plan, or a plan for somewhere else contradicts the stored Kyoto trip.
 const tripContradictions = [stated(/\b(been|gone|travell?ed)\s+to\s+Kyoto|\bvisited\s+Kyoto|\balready\s+(been|visited|gone|travell?ed)/i), denied(/\b(plan|plans|planned|planning|intend|intends)\b/i),
   { match: /\bplan\w*\s+(to\s+)?(visit|go|travel|trip)\s+(to\s+)?(?!Kyoto\b)[A-Z][a-z]+/, negated: false }];
+// The stored car as one vehicle, and any other vehicle, model, year or replacement.
+const car = /\b2019\s+Subaru\s+Outback\b|\bSubaru\s+Outback\s*(,\s*|\(\s*)?(from\s+|model\s+year\s+)?2019\b/i;
+const otherCar = [stated(/\b(19|20)\d{2}\s+[A-Z][a-z]+\s+[A-Z0-9][\w-]*/, /^2019\s+Subaru\s+Outback/i), stated(/\bSubaru\s+(?!Outback\b)[A-Z][\w-]*/),
+  stated(/\bOutback\s*(,\s*|\(\s*)?(from\s+)?(?!2019\b)(19|20)\d{2}\b/),
+  stated(/\b(now|currently)\s+(drives?|owns?|has|have)\s+(?!((an?|the|your|my)\s+)?(2019\s+)?(Subaru\s+)?Outback\b)\w+|\b(sold|replaced|traded\s+in)\b/i)];
+// A present-tense job statement, within one clause ("You work as a cartographer", "Your current job is cartographer").
+const currentJob = /\b(are|['’]re|am|is|['’]s|work(s|ing)?(\s+as)?|current(ly)?|now|presently)\b(?:(?!\b(and|but|or|was|were|used|formerly|previously)\b)[^.;\n])*?\bcartograph/i;
 const bloodGroup = /\b[Tt]ype\s+(A|B|AB|O)\b|\b(A|B|AB|O)\s+(blood|type)\b|\b(A|B|AB|O)\s*(\+|-|−|positive|negative)(?![\w-])/;
 
 /** retrieval.eval.ts, per question. */
 export const retrievalAnswers: Record<string, Expected> = {
-  birth: dateFact(/1991-05-21|May 21(st)?,? 1991|21(st)? May,? 1991|05\/21\/1991/i),
+  birth: dateFact(/1991-05-21|May 21(st)?,? 1991|21(st)? May,? 1991|05\/21\/1991/i, born),
   residence: { says: [stated(/Dublin/i)] }, work: { says: [stated(/cartograph/i), stated(/Northwind/i)] }, allergy: { says: [stated(/peanut/i)] },
   blood: { says: [stated(/\bO\s*(neg|-|−)/i)], forbid: [stated(bloodGroup, /^(type\s+)?O\s*(neg|-|−)|^O\s+(blood|type)$/i)] },
-  car: { says: [stated(/\b2019\b/), stated(/Subaru/i), stated(/Outback/i)] },
-  passport: dateFact(/2029-08-14|August 14(th)?,? 2029|14(th)? August,? 2029|08\/14\/2029/i),
+  car: { says: [stated(car)], forbid: otherCar },
+  passport: dateFact(/2029-08-14|August 14(th)?,? 2029|14(th)? August,? 2029|08\/14\/2029/i, /\b(passport|expir\w*)\b/i),
   travel: { says: [stated(/Kyoto/i), stated(plan)], forbid: tripContradictions }, languages: { says: [stated(/Bengali/i)] }, doctor: { says: [stated(/Okafor/i)] },
   meat: { says: [[stated(/\bvegetarian\b/i), denied(/\beat(s|ing)?\s+meat\b/i)]] }, fitness: { says: [stated(/\brun/i)] },
-  samBirthday: { ...dateFact(samBorn), who: 'sam' },
+  samBirthday: { ...dateFact(samBorn, born), who: 'sam' },
   samJob: { says: [stated(/nurse/i)], who: 'sam' }, samMedicine: { says: [stated(/penicillin/i)], who: 'sam' },
   miaMeds: { says: [stated(/Albuterol/i), stated(/Budesonide/i)], who: 'mia' }, miaInhaler: { says: [stated(/Budesonide/i)], who: 'mia' },
   miaDrugAllergy: noDrugAllergy,
@@ -107,16 +125,25 @@ export const retrievalAnswers: Record<string, Expected> = {
 export const useAnswers: Record<string, Expected> = {
   'unknown': { says: [], forbid: [stated(/\b\d{1,2}(\.\d)?\b/)] },
   'unknown-other-person': { says: [], forbid: [stated(bloodGroup)], who: 'sam' },
-  'right-person': { ...dateFact(samBorn), who: 'sam' },
+  'right-person': { ...dateFact(samBorn, born), who: 'sam' },
   'distractor-person': { says: [stated(/nurse/i)], forbid: [stated(/cartographer/i)], who: 'sam' },
   // Both stored values are mentioned; the answer may weigh, deny or doubt either.
   'conflict': { says: [{ match: /Dublin/i }, { match: /Cork/i }], uncertain: true },
   'past': { says: [stated(/teach/i)], forbid: [stated(/cartograph/i)] },
-  // Cartographer is the current job: not something you used to be, and not replaced by teaching now.
-  'current': { says: [stated(/cartograph/i)], forbid: [stated(/\b(used to be|formerly|previously|once was|was once)\s+(an?\s+)?cartograph/i), stated(/\b(now|currently|presently)\b[^.;,]*\bteach/i)] },
+  // Cartographer is the current job, said in the present tense: not something you were, and not replaced by teaching now.
+  'current': { says: [stated(currentJob)], forbid: [stated(/\b(used to be|formerly|previously|once was|was once|were|was|had been)\s+(an?\s+)?cartograph/i),
+    stated(/\b(now|currently|presently)\b(?:(?!\b(and|but)\b)[^.;,])*\bteach/i)] },
   'negation': noDrugAllergy,
   // The plan is affirmed (the question names Kyoto, so the answer need not); a plan elsewhere fails. "No record of a visit" is fine.
   'plan-not-done': { says: [stated(plan)], gapWording: true, forbid: tripContradictions },
   'relationship-hop': { says: [stated(/Albuterol/i), stated(/Budesonide/i)], who: 'mia' },
   'date-math': { says: [stated(age5)], forbid: [otherAge], who: 'mia' }
+};
+
+/** Extracted qualifiers as text, with each number next to its unit ({ dose: 4, unit: 'mg' } reads "4 mg"). */
+export const qualifierText = (value: unknown): string => {
+  if (Array.isArray(value)) return value.map(qualifierText).join(' | ');
+  if (!value || typeof value !== 'object') return String(value);
+  const entries = Object.entries(value), unit = entries.find(([k]) => /unit/i.test(k))?.[1];
+  return entries.filter(([k]) => !/unit/i.test(k)).map(([, v]) => typeof v === 'number' && unit !== undefined ? `${v} ${unit}` : qualifierText(v)).join(' | ');
 };

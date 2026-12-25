@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { abstains, answered, contradicts, retrievalAnswers as r, useAnswers as u } from './answers.js';
+import { abstains, answered, contradicts, qualifierText, retrievalAnswers as r, useAnswers as u } from './answers.js';
 
 // Regression cases for the answer checks: wrong, contradictory, hedged or misattributed answers must fail.
 describe('answer checks', () => {
@@ -86,7 +86,22 @@ describe('answer checks', () => {
     [r.samBirthday, 'Sam was born on 1988-02-03. Sam was born on 1989-02-03.', false],
     [r.birth, 'You were born on May 21, 1991; Sam was born on February 3, 1988.', true],
     [u['plan-not-done'], 'You plan to visit Lisbon.', false],
-    [r.blood, 'Your blood type is O negative.', true]
+    [r.blood, 'Your blood type is O negative.', true],
+    // Round 9: denials inside a match, dates of other attributes, bare ages, whole vehicles, past-only jobs.
+    [u.current, 'You are currently a cartographer and no longer a teacher.', true],
+    [u.current, 'You were a cartographer.', false],
+    [u.current, 'Currently Sam works as a cartographer.', false],
+    [r.birth, 'You were born on May 21, 1991, and your passport expires on August 14, 2029.', true],
+    [r.passport, 'Your passport expires on August 14, 2029, and you were born on May 21, 1991.', true],
+    [r.birth, 'You were born on May 21, 1991, or June 2, 1990.', false],
+    [r.miaAge, 'Mia is 7. She has 5 toys.', false],
+    [u['date-math'], 'Mia is 7. She has 5 toys.', false],
+    [r.miaAge, 'Mia is currently 5 and will turn 6 in March.', true],
+    [r.miaAge, 'Mia is a 5-year-old.', true],
+    [r.car, 'You drive a 2019 Subaru Forester and a 2025 Subaru Outback.', false],
+    [r.car, 'You bought it in 2019. You drive a Subaru Outback.', false],
+    [r.car, 'You drive a 2019 Subaru Outback, but you now drive a Tesla Model 3.', false],
+    [r.car, 'You currently drive your 2019 Subaru Outback.', true]
   ] as const)('%#: %s', (want, text, ok) => expect(answered(text, want!)).toBe(ok));
 
   it('treats a negated or someone else\'s forbidden fact as no contradiction', () => {
@@ -95,6 +110,12 @@ describe('answer checks', () => {
     expect(contradicts("Sam's blood type is AB positive.", u['unknown-other-person']!)).toBe(true);
     expect(contradicts("Sam's blood type is not recorded.", u['unknown-other-person']!)).toBe(false);
     expect(contradicts("I don't know Sam's blood type, but Sam has type O blood.", u['unknown-other-person']!)).toBe(true);
+  });
+
+  it('joins numbers with their units in extracted qualifiers', () => {
+    expect(qualifierText({ dose: 4, unit: 'mg', schedule: 'nightly', reason: 'asthma' })).toMatch(/\b4\s*mg\b/);
+    expect(qualifierText({ dose: { value: 4, unit: 'mg' }, reason: 'asthma' })).toMatch(/\b4\s*mg\b/);
+    expect(qualifierText({ dose: '4 mg', schedule: ['every night'] })).toMatch(/\b4\s*mg\b.*every night/);
   });
 
   it('recognises abstentions', () => {

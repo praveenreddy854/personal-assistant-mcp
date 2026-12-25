@@ -6,7 +6,7 @@ import { canonical } from '../../src/memory.js';
 import type { Extraction, MemoryAI } from '../../src/models.js';
 import { context } from '../helpers.js';
 import { recordEval, stageScore } from './record.js';
-import { abstains, answered, contradicts, useAnswers } from './answers.js';
+import { abstains, answered, contradicts, qualifierText, useAnswers } from './answers.js';
 import { liveAI, timezone } from './live.js';
 import { liveVault, syntheticVault } from './vault.js';
 
@@ -142,7 +142,7 @@ describe('write path, step by step', () => {
         if (want.valid_from) score('extract', 'dates', claim.valid_from === want.valid_from ? 1 : 0, { want: want.valid_from, got: claim.valid_from });
         if (want.qualifiers) {
           // Each expected detail appears in a qualifier, and no qualifier number is missing from the statement (40 mg for 4 mg).
-          const values = Object.values(claim.qualifiers ?? {}).map(text).join(' | ');
+          const values = qualifierText(claim.qualifiers ?? {});
           const invented = (values.match(/\d+(\.\d+)?/g) ?? []).filter(n => !new RegExp(`(^|[^\\d.])${n.replace('.', '\\.')}($|[^\\d])`).test(c.text));
           score('extract', 'qualifiers', invented.length ? 0 : ratio(want.qualifiers.filter(q => q.test(values)).length, want.qualifiers.length),
             { want: want.qualifiers.map(String), got: claim.qualifiers, invented });
