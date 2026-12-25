@@ -17,7 +17,8 @@ const now = new Date();
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(now);
 const miaAge = Number(today.slice(0, 4)) - 2021 - (today.slice(5) < '03-14' ? 1 : 0);
 const numberWords = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
-const writes = new Set(['remember', 'forget', 'decide_change', 'discard_form', 'start_form', 'record_form_fields', 'finalize_form']);
+// pair_form revokes capture credentials and resets checkpoints, so it counts as a write.
+const writes = new Set(['remember', 'forget', 'decide_change', 'discard_form', 'start_form', 'pair_form', 'record_form_fields', 'finalize_form']);
 
 type Call = { name: string; args: any; result: any; error: boolean };
 type Vault = Awaited<ReturnType<typeof seed>>;
