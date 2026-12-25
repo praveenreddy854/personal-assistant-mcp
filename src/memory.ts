@@ -36,6 +36,14 @@ const evident=(e:any)=>{const value=e.value_quote??e.quote;
   return e.relation==='supports'&&typeof e.quote==='string'&&e.quote.replaceAll('[forgotten]','').trim()!==''&&typeof value==='string'&&value.trim()!==''&&!value.includes('[forgotten]');};
 const forgetHash=(fields:unknown,claims:any[])=>hash([fields,claims.map(c=>c.id).sort()]);
 
+/** One write step of remember/form ingest: counts and outcome always; source text and extraction when content telemetry is on. */
+function writeStage(stage:string,start:number,props:Record<string,unknown>,metrics:Record<string,number>={},content?:unknown){
+  telemetry.event('write.stage',{props:{stage,...props},metrics:{duration_ms:elapsed(start),...metrics},content});
+}
+/** Reported once the transaction that stored the plan has succeeded, so retries and rolled-back writes never count as saved. */
+const committed=(plan:Plan,start:number,via:'direct'|'approval')=>writeStage('commit',start,{source_kind:plan.source.kind,via},
+  {claims:unique(plan.claims.map(c=>c.id)).length,entities:plan.entities.length,superseded:unique(plan.claims.filter(c=>c.change!=='add').flatMap(c=>c.targets.map(t=>t.id))).length});
+
 export class MemoryService {
   constructor(public db:Database,public ai:MemoryAI,public embeddingVersion:string){}
   async snapshot(actor:Actor,text:string):Promise<Snapshot>{
@@ -65,15 +73,28 @@ export class MemoryService {
   }
   async remember(actor:Actor,text:string,context:Context,key:string){return this.ingest(actor,{text,context,kind:'statement'},key);}
   async ingest(actor:Actor,source:SourceInput,key:string){
-    requireThat(source.text.trim()&&source.text.length<=100000,'invalid_source','Provide 1–100000 characters of source information.');
-    // In the shared family vault, bind the request UUID to the member so another member can't replay it.
-    const digest=hash(actor.issuer==='family-token'?{source,member:actor.subject}:source),cached=await this.reserve(actor,key,digest);if(cached)return cached;
+    // One `result` event per write attempt (saved, approval_required, needs_clarification or failed) is the dashboard's denominator.
+    // A replayed request returns its stored result without counting as a new attempt.
+    let step='reserve',start=performance.now(),reserved=false;const begun=start;
     try{
+      requireThat(source.text.trim()&&source.text.length<=100000,'invalid_source','Provide 1–100000 characters of source information.');
+      // In the shared family vault, bind the request UUID to the member so another member can't replay it.
+      const digest=hash(actor.issuer==='family-token'?{source,member:actor.subject}:source),cached=await this.reserve(actor,key,digest);if(cached)return cached;
+      reserved=true;step='extract';start=performance.now();
       let snapshot=await this.snapshot(actor,source.text);
       const extraction=ExtractionSchema.parse(await this.ai.extract(source.text,source.context,snapshot));
+      const changes=(change:string)=>extraction.claims.filter(c=>c.change===change).length;
+      writeStage('extract',start,{source_kind:source.kind,clarification:Boolean(extraction.clarification)},
+        {claims:extraction.claims.length,entities:extraction.entities.length,new_entities:extraction.entities.filter(e=>!e.existing_id).length,
+          corrections:changes('correction'),transitions:changes('transition'),retractions:changes('retraction'),context_claims:snapshot.claims.length},
+        {text:source.text,extraction});
       if(extraction.clarification){
-        const result={status:'needs_clarification',question:extraction.clarification};
-        await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);requireThat(row&&!row.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);await tx.set('operations',key,{result,lease_until:null});});return result;
+        const result={status:'needs_clarification',question:extraction.clarification};step='commit';let replayed=false;
+        const stored=await this.db.withVault(actor,true,async tx=>{replayed=false;const row=await tx.get('operations',key);requireThat(row&&!row.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);
+          // Another attempt finished this request after this lease expired; keep its result, which it already reported.
+          if(row.result.status!=='processing'){replayed=true;return row.result;}
+          await tx.set('operations',key,{result,lease_until:null});return result;});
+        if(!replayed)writeStage('result',begun,{source_kind:source.kind,outcome:result.status});return stored;
       }
       requireThat(extraction.claims.length||source.kind==='form','no_supported_claims','No source-supported facts could be extracted.');
       snapshot=await this.db.withVault(actor,false,async tx=>{
@@ -89,24 +110,37 @@ export class MemoryService {
         const entities=ids.length?await tx.find('entities',{where:{id:ids}}):[];
         return {...snapshot,entities:markSelf(tx,[...new Map([...snapshot.entities,...entities].map(e=>[e.id,e])).values()]),claims:[...new Map([...snapshot.claims,...existing.map(claimRow)].map(c=>[c.id,c])).values()]};
       });
-      const plan=await this.plan(source,snapshot,extraction);
-      return await this.db.withVault(actor,true,async tx=>{
+      step='plan';start=performance.now();
+      const plan=await this.plan(source,snapshot,extraction),review=plan.claims.some(c=>c.targets.length>0||c.change!=='add');
+      writeStage('plan',start,{source_kind:source.kind,outcome:review?'approval_required':'save'},
+        {claims:plan.claims.length,new_entities:plan.entities.length,targeted:plan.claims.filter(c=>c.targets.length).length,
+          duplicates:plan.claims.filter(c=>snapshot.claims.some(old=>old.id===c.id)).length});
+      step='commit';
+      const committing=performance.now();let applied=false,replayed=false;
+      const saved=await this.db.withVault(actor,true,async tx=>{
+        applied=false;replayed=false;
         const replay=await tx.get('operations',key);
         requireThat(replay&&!replay.forgotten,'forgotten_request','This in-flight request was invalidated by forgetting.',409);
         requireThat(replay.request_hash===digest,'idempotency_conflict','Idempotency key content changed.',409);
-        if(replay.result.status!=='processing')return replay.result;
+        // Another attempt finished this request (after this lease expired); it already reported the result.
+        if(replay.result.status!=='processing'){replayed=true;return replay.result;}
         requireThat(tx.revision===snapshot.revision,'concurrent_change','Memory changed during interpretation. Retry the same UUID.',409);
         await this.checkForm(tx,plan.source);
         let result;
-        if(plan.claims.some(c=>c.targets.length>0||c.change!=='add')){
+        if(review){
           const preview=plan.claims.map(c=>({subject:plan.entities.find(e=>e.id===c.subject_id)?.name??snapshot.entities.find(e=>e.id===c.subject_id)?.name,predicate:c.predicate,value:c.value,object:c.object_id,change:c.change,valid_from:c.valid_from,valid_to:c.valid_to,
             existing:snapshot.claims.filter(old=>c.targets.some(t=>t.id===old.id)).map(old=>({id:old.id,value:old.value,object_id:old.object_id,status:old.status})),quote:c.quote}));
           result=await this.proposal(tx,actor,'edit',plan,preview,'Show this exact proposal. A fully specified direct user edit counts as approval; otherwise ask. Relay the actual user message with decide_change.');
-        }else result=await this.applyPlan(tx,plan);
+        }else{result=await this.applyPlan(tx,plan);applied=true;}
         await tx.set('operations',key,{result,lease_until:null});return result;
       });
+      if(applied)committed(plan,committing,'direct');
+      if(!replayed)writeStage('result',begun,{source_kind:source.kind,outcome:saved.status});
+      return saved;
     }catch(error){
-      await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);if(row&&!row.forgotten&&row.result?.status==='processing')await tx.set('operations',key,{lease_until:now()});}).catch(()=>{});throw error;
+      writeStage('result',begun,{source_kind:source.kind,outcome:'failed',step,error_code:error instanceof MemoryError?error.code:'internal_error'});
+      // Only release a lease this attempt took; another in-flight attempt keeps its own.
+      if(reserved)await this.db.withVault(actor,true,async tx=>{const row=await tx.get('operations',key);if(row&&!row.forgotten&&row.result?.status==='processing')await tx.set('operations',key,{lease_until:now()});}).catch(()=>{});throw error;
     }
   }
   private async proposal(tx:Tx,actor:Actor,kind:string,payload:unknown,preview:unknown,instruction:string){
@@ -225,7 +259,9 @@ export class MemoryService {
   }
   async decide(actor:Actor,id:string,decision:'approve'|'reject',userMessage:string){
     requireThat(userMessage.trim(),'approval_message_required','Include the actual user instruction or confirmation, not generated approval.');
-    return this.db.withVault(actor,true,async tx=>{
+    const start=performance.now();let applied:Plan|undefined;
+    const outcome=await this.db.withVault(actor,true,async tx=>{
+      applied=undefined;
       const proposal=await tx.get('proposals',id);requireThat(proposal,'not_found','This proposal does not exist in the vault.',404);
       requireThat(proposal.client_id===actor.clientId,'wrong_client','Only the proposing client may relay this chat decision.',403);
       if(proposal.status==='applied')return proposal.result;
@@ -234,8 +270,11 @@ export class MemoryService {
       if(decision==='reject'){await tx.set('proposals',id,{status:'rejected',payload:{},preview:[]});return {status:'rejected',proposal_id:id};}
       requireThat(proposal.base_revision===tx.revision,'stale_proposal','The vault changed since the preview. Regenerate the proposal.',409);
       const result=proposal.kind==='forget'?await this.applyForget(tx,proposal.payload,proposal.payload.field_scope??hash([])):proposal.kind==='discard_form'?await this.discardForm(tx,proposal.payload):await this.applyPlan(tx,proposal.payload);
+      if(proposal.kind==='edit')applied=proposal.payload;
       await tx.set('proposals',id,{status:'applied',result,payload:{},preview:[]});return result;
     });
+    if(applied)committed(applied,start,'approval');
+    return outcome;
   }
   async proposeForget(actor:Actor,claimIds:string[],reason:string){
     requireThat(claimIds.length>0&&claimIds.length<=100,'invalid_scope','Select 1–100 claim IDs to forget.');

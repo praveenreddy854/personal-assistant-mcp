@@ -87,6 +87,14 @@
             "style": "link"
           },
           {
+            "id": "582fb86b-940c-5952-8b9d-6fb6b0503b3a",
+            "cellValue": "Tab",
+            "linkTarget": "parameter",
+            "linkLabel": "Pipeline quality",
+            "subTarget": "pipeline",
+            "style": "link"
+          },
+          {
             "id": "469c3132-2567-5413-a6f1-d05b9a415c27",
             "cellValue": "Tab",
             "linkTarget": "parameter",
@@ -284,6 +292,560 @@
         "parameterName": "Tab",
         "comparison": "isEqualTo",
         "value": "overview"
+      }
+    },
+    {
+      "type": 12,
+      "name": "pipeline",
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 9,
+            "name": "pipeline-params",
+            "content": {
+              "version": "KqlParameterItem/1.0",
+              "parameters": [
+                {
+                  "id": "7408acc7-7d60-58e9-9904-24855090ebef",
+                  "version": "KqlParameterItem/1.0",
+                  "name": "PCurrent",
+                  "label": "Current run",
+                  "type": 2,
+                  "isRequired": true,
+                  "query": "customEvents\n| where name == 'eval.stage'\n| summarize t = max(timestamp), s = make_set(tostring(customDimensions.suite)), sha = take_any(tostring(customDimensions.git_sha)),\n    dirty = take_any(tostring(customDimensions.git_dirty)), label = take_any(tostring(customDimensions.label)) by run = tostring(customDimensions.run_id)\n| extend suites = strcat_array(array_sort_asc(s), ' + ')\n| extend run_label = strcat(format_datetime(t, 'yyyy-MM-dd HH:mm'), ' · ', suites, iff(isempty(sha), '', strcat(' · ', sha, iff(dirty == 'true', '+dirty', ''))), iff(isempty(label), '', strcat(' · ', label)))\n| order by t desc\n| extend rn = row_number()\n| project value = run, label = run_label, selected = rn == 1",
+                  "typeSettings": {
+                    "showDefault": false
+                  },
+                  "timeContextFromParameter": "TimeRange",
+                  "queryType": 0,
+                  "resourceType": "microsoft.insights/components"
+                },
+                {
+                  "id": "414594f7-122f-5f73-918b-afd8d7ec8cfc",
+                  "version": "KqlParameterItem/1.0",
+                  "name": "PBaseline",
+                  "label": "Baseline run (same suites)",
+                  "type": 2,
+                  "isRequired": true,
+                  "query": "customEvents\n| where name == 'eval.stage'\n| summarize t = max(timestamp), s = make_set(tostring(customDimensions.suite)), sha = take_any(tostring(customDimensions.git_sha)),\n    dirty = take_any(tostring(customDimensions.git_dirty)), label = take_any(tostring(customDimensions.label)) by run = tostring(customDimensions.run_id)\n| extend suites = strcat_array(array_sort_asc(s), ' + ')\n| extend run_label = strcat(format_datetime(t, 'yyyy-MM-dd HH:mm'), ' · ', suites, iff(isempty(sha), '', strcat(' · ', sha, iff(dirty == 'true', '+dirty', ''))), iff(isempty(label), '', strcat(' · ', label)))\n| where run != '{PCurrent}' and suites == toscalar(customEvents | where name == 'eval.stage' and tostring(customDimensions.run_id) == '{PCurrent}'\n    | summarize s = make_set(tostring(customDimensions.suite)) | project strcat_array(array_sort_asc(s), ' + '))\n| order by t desc\n| extend rn = row_number()\n| project value = run, label = run_label, selected = rn == 1",
+                  "typeSettings": {
+                    "showDefault": false
+                  },
+                  "timeContextFromParameter": "TimeRange",
+                  "queryType": 0,
+                  "resourceType": "microsoft.insights/components"
+                }
+              ],
+              "style": "pills",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components"
+            }
+          },
+          {
+            "type": 1,
+            "content": {
+              "json": "Every step a memory passes through, scored 0 to 100% on labelled cases. **Write**: extract facts → resolve people → plan (save / approval / clarify) → commit → visible in levels L0/L1/L2. **Read**: route and each search step (recall@10). **Use**: answering from the retrieved context. Start with the reddest tile.",
+              "style": "info"
+            },
+            "name": "pipeline-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let order = (path: string, stage: string) { case(\n    stage == 'extract', 1, stage == 'resolve', 2, stage == 'plan', 3, stage == 'commit', 4, stage == 'levels', 5,\n    stage == 'route', 10, stage == 'fast', 11, stage == 'keywords', 12, stage == 'recall.keyword', 13, stage == 'recall.semantic', 14, stage == 'recall.fused', 15, stage == 'recall.context', 16,\n    stage == 'answer', 20, stage == 'citations', 21, stage == 'context_use', 22, 30) };\ncustomEvents\n| where name == 'eval.stage' and tostring(customDimensions.run_id) in ('{PCurrent}', '{PBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{PCurrent}', 'current', 'baseline'), path = tostring(customDimensions.path),\n    stage = tostring(customDimensions.stage), check = tostring(customDimensions.check), score = todouble(customMeasurements.score), case_name = tostring(customDimensions['case'])\n| where path == 'write'\n| summarize s = avg(score), n = count() by stage, run\n| summarize value = round(100 * sumif(s, run == 'current'), 0), base = round(100 * sumif(s, run == 'baseline'), 0), has_base = countif(run == 'baseline'), checks = sumif(n, run == 'current') by stage\n| where checks > 0  // a step the current run did not measure gets no tile rather than 0%\n| project tile = stage, value, detail = strcat(checks, ' checks', iff(has_base > 0, strcat(' · baseline ', tolong(base), '%'), '')),\n    verdict = iff(has_base == 0, '', case(value > base + 2, 'better', value < base - 2, 'worse', '')), o = order('write', stage)\n| order by o asc\n| project tile, value, detail, verdict",
+              "size": 0,
+              "title": "Write path (remember)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "tiles",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "tile",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "value",
+                  "formatter": 12,
+                  "formatOptions": {
+                    "palette": "redGreen",
+                    "min": 50,
+                    "max": 100
+                  },
+                  "numberFormat": {
+                    "unit": 0,
+                    "options": {
+                      "style": "decimal",
+                      "maximumFractionDigits": 0
+                    }
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "detail",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "rightContent": {
+                  "formatter": 18,
+                  "formatOptions": {
+                    "thresholdsOptions": "icons",
+                    "thresholdsGrid": [
+                      {
+                        "operator": "==",
+                        "thresholdValue": "better",
+                        "representation": "success",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "good",
+                        "representation": "success",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "worse",
+                        "representation": "failed",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "bad",
+                        "representation": "failed",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "watch",
+                        "representation": "warning",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "Default",
+                        "thresholdValue": null,
+                        "representation": "Blank",
+                        "text": "{0}{1}"
+                      }
+                    ]
+                  },
+                  "columnMatch": "verdict"
+                }
+              }
+            },
+            "name": "pipe-tiles-write"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let order = (path: string, stage: string) { case(\n    stage == 'extract', 1, stage == 'resolve', 2, stage == 'plan', 3, stage == 'commit', 4, stage == 'levels', 5,\n    stage == 'route', 10, stage == 'fast', 11, stage == 'keywords', 12, stage == 'recall.keyword', 13, stage == 'recall.semantic', 14, stage == 'recall.fused', 15, stage == 'recall.context', 16,\n    stage == 'answer', 20, stage == 'citations', 21, stage == 'context_use', 22, 30) };\ncustomEvents\n| where name == 'eval.stage' and tostring(customDimensions.run_id) in ('{PCurrent}', '{PBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{PCurrent}', 'current', 'baseline'), path = tostring(customDimensions.path),\n    stage = tostring(customDimensions.stage), check = tostring(customDimensions.check), score = todouble(customMeasurements.score), case_name = tostring(customDimensions['case'])\n| where path == 'read'\n| summarize s = avg(score), n = count() by stage, run\n| summarize value = round(100 * sumif(s, run == 'current'), 0), base = round(100 * sumif(s, run == 'baseline'), 0), has_base = countif(run == 'baseline'), checks = sumif(n, run == 'current') by stage\n| where checks > 0  // a step the current run did not measure gets no tile rather than 0%\n| project tile = stage, value, detail = strcat(checks, ' checks', iff(has_base > 0, strcat(' · baseline ', tolong(base), '%'), '')),\n    verdict = iff(has_base == 0, '', case(value > base + 2, 'better', value < base - 2, 'worse', '')), o = order('read', stage)\n| order by o asc\n| project tile, value, detail, verdict",
+              "size": 0,
+              "title": "Read path (search)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "tiles",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "tile",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "value",
+                  "formatter": 12,
+                  "formatOptions": {
+                    "palette": "redGreen",
+                    "min": 50,
+                    "max": 100
+                  },
+                  "numberFormat": {
+                    "unit": 0,
+                    "options": {
+                      "style": "decimal",
+                      "maximumFractionDigits": 0
+                    }
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "detail",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "rightContent": {
+                  "formatter": 18,
+                  "formatOptions": {
+                    "thresholdsOptions": "icons",
+                    "thresholdsGrid": [
+                      {
+                        "operator": "==",
+                        "thresholdValue": "better",
+                        "representation": "success",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "good",
+                        "representation": "success",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "worse",
+                        "representation": "failed",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "bad",
+                        "representation": "failed",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "watch",
+                        "representation": "warning",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "Default",
+                        "thresholdValue": null,
+                        "representation": "Blank",
+                        "text": "{0}{1}"
+                      }
+                    ]
+                  },
+                  "columnMatch": "verdict"
+                }
+              }
+            },
+            "name": "pipe-tiles-read"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let order = (path: string, stage: string) { case(\n    stage == 'extract', 1, stage == 'resolve', 2, stage == 'plan', 3, stage == 'commit', 4, stage == 'levels', 5,\n    stage == 'route', 10, stage == 'fast', 11, stage == 'keywords', 12, stage == 'recall.keyword', 13, stage == 'recall.semantic', 14, stage == 'recall.fused', 15, stage == 'recall.context', 16,\n    stage == 'answer', 20, stage == 'citations', 21, stage == 'context_use', 22, 30) };\ncustomEvents\n| where name == 'eval.stage' and tostring(customDimensions.run_id) in ('{PCurrent}', '{PBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{PCurrent}', 'current', 'baseline'), path = tostring(customDimensions.path),\n    stage = tostring(customDimensions.stage), check = tostring(customDimensions.check), score = todouble(customMeasurements.score), case_name = tostring(customDimensions['case'])\n| where path == 'use'\n| summarize s = avg(score), n = count() by stage, run\n| summarize value = round(100 * sumif(s, run == 'current'), 0), base = round(100 * sumif(s, run == 'baseline'), 0), has_base = countif(run == 'baseline'), checks = sumif(n, run == 'current') by stage\n| where checks > 0  // a step the current run did not measure gets no tile rather than 0%\n| project tile = stage, value, detail = strcat(checks, ' checks', iff(has_base > 0, strcat(' · baseline ', tolong(base), '%'), '')),\n    verdict = iff(has_base == 0, '', case(value > base + 2, 'better', value < base - 2, 'worse', '')), o = order('use', stage)\n| order by o asc\n| project tile, value, detail, verdict",
+              "size": 0,
+              "title": "Use (answering from context)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "tiles",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "tile",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "value",
+                  "formatter": 12,
+                  "formatOptions": {
+                    "palette": "redGreen",
+                    "min": 50,
+                    "max": 100
+                  },
+                  "numberFormat": {
+                    "unit": 0,
+                    "options": {
+                      "style": "decimal",
+                      "maximumFractionDigits": 0
+                    }
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "detail",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "rightContent": {
+                  "formatter": 18,
+                  "formatOptions": {
+                    "thresholdsOptions": "icons",
+                    "thresholdsGrid": [
+                      {
+                        "operator": "==",
+                        "thresholdValue": "better",
+                        "representation": "success",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "good",
+                        "representation": "success",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "worse",
+                        "representation": "failed",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "bad",
+                        "representation": "failed",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "watch",
+                        "representation": "warning",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "Default",
+                        "thresholdValue": null,
+                        "representation": "Blank",
+                        "text": "{0}{1}"
+                      }
+                    ]
+                  },
+                  "columnMatch": "verdict"
+                }
+              }
+            },
+            "name": "pipe-tiles-use"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let order = (path: string, stage: string) { case(\n    stage == 'extract', 1, stage == 'resolve', 2, stage == 'plan', 3, stage == 'commit', 4, stage == 'levels', 5,\n    stage == 'route', 10, stage == 'fast', 11, stage == 'keywords', 12, stage == 'recall.keyword', 13, stage == 'recall.semantic', 14, stage == 'recall.fused', 15, stage == 'recall.context', 16,\n    stage == 'answer', 20, stage == 'citations', 21, stage == 'context_use', 22, 30) };\ncustomEvents\n| where name == 'eval.stage' and tostring(customDimensions.run_id) in ('{PCurrent}', '{PBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{PCurrent}', 'current', 'baseline'), path = tostring(customDimensions.path),\n    stage = tostring(customDimensions.stage), check = tostring(customDimensions.check), score = todouble(customMeasurements.score), case_name = tostring(customDimensions['case'])\n| where run == 'current' and not(stage startswith 'recall.' and check == 'mrr') and not(stage in ('fast', 'keywords') and check == 'mrr')\n| summarize score = round(100 * avg(score), 0) by label = strcat(path, ' · ', stage, ' · ', check)\n| where score < 100\n| top 15 by score asc",
+              "size": 0,
+              "title": "Weakest checks (current run, %)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "categoricalbar",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "chartSettings": {
+                "xAxis": "label",
+                "yAxis": [
+                  "score"
+                ],
+                "showLegend": false,
+                "ySettings": {
+                  "min": 0,
+                  "max": 100
+                }
+              }
+            },
+            "name": "pipe-weakest",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let order = (path: string, stage: string) { case(\n    stage == 'extract', 1, stage == 'resolve', 2, stage == 'plan', 3, stage == 'commit', 4, stage == 'levels', 5,\n    stage == 'route', 10, stage == 'fast', 11, stage == 'keywords', 12, stage == 'recall.keyword', 13, stage == 'recall.semantic', 14, stage == 'recall.fused', 15, stage == 'recall.context', 16,\n    stage == 'answer', 20, stage == 'citations', 21, stage == 'context_use', 22, 30) };\ncustomEvents\n| where name == 'eval.stage' and tostring(customDimensions.run_id) in ('{PCurrent}', '{PBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{PCurrent}', 'current', 'baseline'), path = tostring(customDimensions.path),\n    stage = tostring(customDimensions.stage), check = tostring(customDimensions.check), score = todouble(customMeasurements.score), case_name = tostring(customDimensions['case'])\n| summarize s = avg(score) by path, stage, run\n| summarize current = round(100 * sumif(s, run == 'current'), 0), baseline = round(100 * sumif(s, run == 'baseline'), 0),\n    has_cur = countif(run == 'current'), has_base = countif(run == 'baseline') by label = strcat(path, ' · ', stage), o = order(path, stage)\n| order by o asc\n| project label, current = iff(has_cur > 0, current, real(null)), baseline = iff(has_base > 0, baseline, real(null))",
+              "size": 0,
+              "title": "Each step: current vs baseline (%)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "unstackedbar",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "chartSettings": {
+                "xAxis": "label",
+                "yAxis": [
+                  "current",
+                  "baseline"
+                ],
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0,
+                  "max": 100
+                },
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "current",
+                    "color": "blue"
+                  },
+                  {
+                    "seriesName": "baseline",
+                    "color": "gray"
+                  }
+                ]
+              }
+            },
+            "name": "pipe-compare",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let order = (path: string, stage: string) { case(\n    stage == 'extract', 1, stage == 'resolve', 2, stage == 'plan', 3, stage == 'commit', 4, stage == 'levels', 5,\n    stage == 'route', 10, stage == 'fast', 11, stage == 'keywords', 12, stage == 'recall.keyword', 13, stage == 'recall.semantic', 14, stage == 'recall.fused', 15, stage == 'recall.context', 16,\n    stage == 'answer', 20, stage == 'citations', 21, stage == 'context_use', 22, 30) };\ncustomEvents\n| where name == 'eval.stage' and tostring(customDimensions.run_id) in ('{PCurrent}', '{PBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{PCurrent}', 'current', 'baseline'), path = tostring(customDimensions.path),\n    stage = tostring(customDimensions.stage), check = tostring(customDimensions.check), score = todouble(customMeasurements.score), case_name = tostring(customDimensions['case'])\n| summarize s = avg(score), n = count(), failing = make_set_if(case_name, score < 1, 5) by path, stage, check, run\n| summarize current = round(100 * sumif(s, run == 'current'), 0), baseline = round(100 * sumif(s, run == 'baseline'), 0), has_cur = countif(run == 'current'), has_base = countif(run == 'baseline'),\n    cases = sumif(n, run == 'current'), failing = take_anyif(failing, run == 'current') by path, stage, check, o = order(path, stage)\n| extend change = iff(has_cur > 0 and has_base > 0, current - baseline, real(null))\n| order by o asc, check asc\n| project path, stage, check, current = iff(has_cur > 0, current, real(null)), baseline = iff(has_base > 0, baseline, real(null)), change, cases, failing_cases = strcat_array(failing, ' | ')",
+              "size": 0,
+              "title": "Every check: current, baseline and change (%)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "current",
+                    "formatter": 3,
+                    "formatOptions": {
+                      "palette": "redGreen",
+                      "min": 50,
+                      "max": 100
+                    },
+                    "numberFormat": {
+                      "unit": 0,
+                      "options": {
+                        "style": "decimal",
+                        "maximumFractionDigits": 0
+                      }
+                    }
+                  },
+                  {
+                    "columnMatch": "baseline",
+                    "formatter": 3,
+                    "formatOptions": {
+                      "palette": "redGreen",
+                      "min": 50,
+                      "max": 100
+                    },
+                    "numberFormat": {
+                      "unit": 0,
+                      "options": {
+                        "style": "decimal",
+                        "maximumFractionDigits": 0
+                      }
+                    }
+                  },
+                  {
+                    "columnMatch": "change",
+                    "formatter": 3,
+                    "formatOptions": {
+                      "palette": "redGreen",
+                      "min": -20,
+                      "max": 20
+                    },
+                    "numberFormat": {
+                      "unit": 0,
+                      "options": {
+                        "style": "decimal",
+                        "maximumFractionDigits": 0
+                      }
+                    }
+                  }
+                ],
+                "filter": true,
+                "hierarchySettings": {
+                  "treeType": 1,
+                  "groupBy": [
+                    "path",
+                    "stage"
+                  ],
+                  "expandTopLevel": true
+                }
+              }
+            },
+            "name": "pipe-checks"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'eval.stage'\n| summarize timestamp = max(timestamp), score = round(100 * avg(todouble(customMeasurements.score)), 1) by run = tostring(customDimensions.run_id), path = tostring(customDimensions.path)\n| project timestamp, path, score\n| order by timestamp asc",
+              "size": 0,
+              "title": "Score per path over runs (%)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "linechart",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "chartSettings": {
+                "xAxis": "timestamp",
+                "yAxis": [
+                  "score"
+                ],
+                "group": "path",
+                "createOtherGroup": 0,
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0,
+                  "max": 100
+                }
+              }
+            },
+            "name": "pipe-trend",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let order = (path: string, stage: string) { case(\n    stage == 'extract', 1, stage == 'resolve', 2, stage == 'plan', 3, stage == 'commit', 4, stage == 'levels', 5,\n    stage == 'route', 10, stage == 'fast', 11, stage == 'keywords', 12, stage == 'recall.keyword', 13, stage == 'recall.semantic', 14, stage == 'recall.fused', 15, stage == 'recall.context', 16,\n    stage == 'answer', 20, stage == 'citations', 21, stage == 'context_use', 22, 30) };\ncustomEvents\n| where name == 'eval.stage'\n| summarize timestamp = max(timestamp), score = round(100 * avg(todouble(customMeasurements.score)), 1) by run = tostring(customDimensions.run_id), label = strcat(tostring(customDimensions.path), ' · ', tostring(customDimensions.stage))\n| project timestamp, label, score\n| order by timestamp asc",
+              "size": 0,
+              "title": "Score per step over runs (%)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "linechart",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "chartSettings": {
+                "xAxis": "timestamp",
+                "yAxis": [
+                  "score"
+                ],
+                "group": "label",
+                "createOtherGroup": 0,
+                "showLegend": true,
+                "ySettings": {
+                  "min": 0,
+                  "max": 100
+                }
+              }
+            },
+            "name": "pipe-stage-trend",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let order = (path: string, stage: string) { case(\n    stage == 'extract', 1, stage == 'resolve', 2, stage == 'plan', 3, stage == 'commit', 4, stage == 'levels', 5,\n    stage == 'route', 10, stage == 'fast', 11, stage == 'keywords', 12, stage == 'recall.keyword', 13, stage == 'recall.semantic', 14, stage == 'recall.fused', 15, stage == 'recall.context', 16,\n    stage == 'answer', 20, stage == 'citations', 21, stage == 'context_use', 22, 30) };\ncustomEvents\n| where name == 'eval.stage' and tostring(customDimensions.run_id) in ('{PCurrent}', '{PBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{PCurrent}', 'current', 'baseline'), path = tostring(customDimensions.path),\n    stage = tostring(customDimensions.stage), check = tostring(customDimensions.check), score = todouble(customMeasurements.score), case_name = tostring(customDimensions['case'])\n| where run == 'current' and score < 1\n| project path, stage, check, score = round(100 * score, 0), case_name, detail = tostring(customDimensions.content)\n| extend o = order(path, stage)\n| order by o asc, check asc\n| project-away o",
+              "size": 0,
+              "title": "What went wrong (current run): expected vs got",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "gridSettings": {
+                "filter": true,
+                "formatters": [
+                  {
+                    "columnMatch": "score",
+                    "formatter": 3,
+                    "formatOptions": {
+                      "palette": "redGreen",
+                      "min": 0,
+                      "max": 100
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "pipe-failures"
+          }
+        ]
+      },
+      "conditionalVisibility": {
+        "parameterName": "Tab",
+        "comparison": "isEqualTo",
+        "value": "pipeline"
       }
     },
     {
@@ -1614,6 +2176,194 @@
               }
             },
             "name": "ai-tokens",
+            "customWidth": "50"
+          },
+          {
+            "type": 1,
+            "content": {
+              "json": "### Write pipeline (live traffic, no labels)"
+            },
+            "name": "live-writes"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let w = customEvents | where name == 'write.stage' and cloud_RoleName == '{Role}' | extend stage = tostring(customDimensions.stage), outcome = tostring(customDimensions.outcome);\nlet attempts = toscalar(w | where stage == 'result' | count);\nlet share = (o: string) { round(100.0 * toscalar(w | where stage == 'result' and outcome == o | count) / max_of(attempts, 1), 1) };\nlet approved = toscalar(w | where stage == 'commit' and tostring(customDimensions.via) == 'approval' | count);\nlet facts = toscalar(w | where stage == 'extract' | summarize avg(todouble(customMeasurements.claims)));\ndatatable(o: int, tile: string) [1, 'Write attempts', 2, 'Saved directly (%)', 3, 'Needed approval (%)', 4, 'Asked to clarify (%)', 5, 'Failed (%)', 6, 'Approved later', 7, 'Facts per write']\n| extend value = case(o == 1, todouble(attempts), o == 2, share('saved'), o == 3, share('approval_required'), o == 4, share('needs_clarification'), o == 5, share('failed'),\n    o == 6, todouble(approved), round(facts, 1))\n| extend detail = case(o == 3, 'edits and repeated predicates', o == 6, 'proposals approved and stored', ''),\n    verdict = case(o == 5, case(value > 10, 'bad', value > 2, 'watch', 'good'), o == 4, iff(value > 25, 'watch', ''), '')\n| order by o asc\n| project tile, value, detail, verdict",
+              "size": 0,
+              "title": "Writes at a glance",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "tiles",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "tile",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "value",
+                  "formatter": 12,
+                  "formatOptions": {},
+                  "numberFormat": {
+                    "unit": 0,
+                    "options": {
+                      "style": "decimal",
+                      "maximumFractionDigits": 1
+                    }
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "detail",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "rightContent": {
+                  "formatter": 18,
+                  "formatOptions": {
+                    "thresholdsOptions": "icons",
+                    "thresholdsGrid": [
+                      {
+                        "operator": "==",
+                        "thresholdValue": "better",
+                        "representation": "success",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "good",
+                        "representation": "success",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "worse",
+                        "representation": "failed",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "bad",
+                        "representation": "failed",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "==",
+                        "thresholdValue": "watch",
+                        "representation": "warning",
+                        "text": "{0}{1}"
+                      },
+                      {
+                        "operator": "Default",
+                        "thresholdValue": null,
+                        "representation": "Blank",
+                        "text": "{0}{1}"
+                      }
+                    ]
+                  },
+                  "columnMatch": "verdict"
+                }
+              }
+            },
+            "name": "write-tiles"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'write.stage' and cloud_RoleName == '{Role}' and tostring(customDimensions.stage) == 'result'\n| extend o = tostring(customDimensions.outcome)\n| summarize writes = count() by outcome = case(o == 'failed', strcat('failed at ', tostring(customDimensions.step), ': ', tostring(customDimensions.error_code)),\n    o == 'needs_clarification', 'asked to clarify', o == 'saved', 'saved directly', o == 'approval_required', 'needed approval', o)",
+              "size": 0,
+              "title": "Write outcomes (one per attempt)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "piechart",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "chartSettings": {
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "saved directly",
+                    "color": "green"
+                  },
+                  {
+                    "seriesName": "needed approval",
+                    "color": "yellow"
+                  },
+                  {
+                    "seriesName": "asked to clarify",
+                    "color": "blue"
+                  }
+                ]
+              }
+            },
+            "name": "write-outcomes",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'write.stage' and cloud_RoleName == '{Role}' and tostring(customDimensions.stage) in ('extract', 'plan', 'commit')\n| summarize p50 = round(percentile(todouble(customMeasurements.duration_ms), 50), 0), p95 = round(percentile(todouble(customMeasurements.duration_ms), 95), 0) by stage = tostring(customDimensions.stage)",
+              "size": 0,
+              "title": "Write step latency (ms)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "unstackedbar",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet.",
+              "chartSettings": {
+                "xAxis": "stage",
+                "yAxis": [
+                  "p50",
+                  "p95"
+                ],
+                "showLegend": true,
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "p50",
+                    "color": "blue"
+                  },
+                  {
+                    "seriesName": "p95",
+                    "color": "orange"
+                  }
+                ]
+              }
+            },
+            "name": "write-latency",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'write.stage' and cloud_RoleName == '{Role}' and tostring(customDimensions.stage) == 'extract'\n| summarize facts = avg(todouble(customMeasurements.claims)), new_people = avg(todouble(customMeasurements.new_entities)),\n    corrections = avg(todouble(customMeasurements.corrections)), transitions = avg(todouble(customMeasurements.transitions)) by bin(timestamp, {TimeRange:grain})",
+              "size": 0,
+              "title": "What extraction produced per write (average)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "linechart",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet."
+            },
+            "name": "write-shape",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "customEvents\n| where name == 'view.rebuild' and cloud_RoleName == '{Role}'\n| extend stored = todouble(customMeasurements.overflow) != 1\n| summarize L0_topics = maxif(todouble(customMeasurements.topics), stored), L1_entries = maxif(todouble(customMeasurements.entries), stored),\n    L1_with_summary = maxif(todouble(customMeasurements.summaries), stored), overflowed = todouble(countif(not(stored))),\n    rebuild_ms = round(avg(todouble(customMeasurements.duration_ms)), 1) by bin(timestamp, {TimeRange:grain})",
+              "size": 0,
+              "title": "Levels rebuilt after writes: L0 topics and L1 entries (overflowed rebuilds stored no levels)",
+              "queryType": 0,
+              "resourceType": "microsoft.insights/components",
+              "visualization": "linechart",
+              "timeContextFromParameter": "TimeRange",
+              "noDataMessage": "No data for this selection yet."
+            },
+            "name": "view-rebuilds",
             "customWidth": "50"
           },
           {

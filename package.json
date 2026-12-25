@@ -30,6 +30,7 @@
     "eval:azure": "vitest run --config tests/evals/azure.config.ts tests/evals/azure.eval.ts",
     "eval:retrieval": "vitest run --config tests/evals/azure.config.ts tests/evals/retrieval.eval.ts",
     "eval:agent": "vitest run --config tests/evals/azure.config.ts tests/evals/agent.eval.ts",
+    "eval:pipeline": "vitest run --config tests/evals/azure.config.ts tests/evals/pipeline.eval.ts",
     "eval:live": "vitest run --config tests/evals/azure.config.ts"
   },
   "dependencies": {

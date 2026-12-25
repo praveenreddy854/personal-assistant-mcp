@@ -28,6 +28,8 @@ export async function syntheticVault(options:{vectors?:boolean}={}) {
     const result=await run(tx);
     if(write&&tx.revision===revision&&[...state()].some(([key,value])=>key.startsWith('claims_')&&before.get(key)!==value))tx.revision++;
     if(write&&tx.revision!==revision)await rebuildViews(tx);
+    // The shared transaction stands in for a stored commit after each write.
+    for(const callback of tx.afterCommit.splice(0))if(write)callback();
     return result;
   };
   db.withSessionSecret = async (secret, pair, run) => db.withVault(actor, true, async () => {

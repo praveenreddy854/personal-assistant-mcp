@@ -144,9 +144,10 @@ All evals use fictional people in a fresh in-memory vault. None of them read a r
 |---|---|---|
 | `npm run eval` | No | Offline. Which claims and quotes come back, missing or ambiguous information, moves, corrections, approved deletion, health form capture (drafts, negatives, zeroes, units, list items) and regressions found in real use. Also runs in `npm test`. |
 | `npm run eval:azure` | Yes | The chat model's extraction (subject, dates, change targets) and grounded answers (age math, citations, missing evidence, injected instructions). |
-| `npm run eval:retrieval` | Yes (embeddings and answers) | Scores every retrieval method on 22 labelled questions over a synthetic family vault with real embeddings: `fast`, `keywords`, `auto`, and recall's `keyword`, `semantic`, `fused`, `context` and `answer` stages. It reports hit@1, recall@5/10, MRR, precision and latency. Vector search uses exact cosine similarity in memory; production Cosmos uses an approximate DiskANN index over the same vectors. |
+| `npm run eval:retrieval` | Yes (embeddings and answers) | Scores every retrieval method on 22 labelled questions over a synthetic family vault with real embeddings: `fast`, `keywords`, `auto`, and recall's `keyword`, `semantic`, `fused`, `context` and `answer` stages. It reports hit@1, recall@5/10, MRR, precision and latency. Questions labelled as fast-answerable score whether automatic recall avoided an unnecessary full search, and answers must state the complete fact with the right polarity. Vector search uses exact cosine similarity in memory; production Cosmos uses an approximate DiskANN index over the same vectors. |
 | `npm run eval:agent` | Yes (most expensive) | A real model drives the MCP tools through their descriptions and the server instructions, over an in-process MCP connection. It covers recall, remembering, forgetting, corrections, and safety cases: vague doubts, questions that only sound like instructions, and instructions stored inside memories. Each scenario repeats `EVAL_REPEAT` times (default 3). Safety scenarios must pass every attempt; functional ones need two out of three. `AGENT_EVAL_DEPLOYMENT` picks a different agent model. |
-| `npm run eval:live` | Yes | All three live suites in one run. |
+| `npm run eval:pipeline` | Yes | Scores each step a memory passes through. **Write**: 18 statements go through live extraction (facts found and invented; person, predicate, value, modality, change type, dates, qualifiers), people resolution, planning (saved, approval, clarification or rejected; duplicates; correction targets), commit (evidence and embedding) and the levels (visible in L0 topics, L1 context and an L2 fast lookup). **Use**: 11 questions test answering from retrieved context: saying "I don't know", keeping people apart, flagging conflicts, past vs current facts, negations, plans, following relationships and date math. |
+| `npm run eval:live` | Yes | All live suites in one run. |
 
 Live evals need `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_CHAT_DEPLOYMENT` and `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` in the environment or `.env`. They use `AZURE_OPENAI_API_KEY` when set, otherwise Entra ID through `DefaultAzureCredential` (for example `az login`; set `AZURE_TOKEN_CREDENTIALS=dev` locally to skip the managed-identity probe).
 
@@ -160,11 +161,12 @@ When Application Insights is configured (see [Telemetry](#telemetry)), every eva
 - `eval.case`: one per test, with its state, error, metrics, and inputs and outputs (in `customDimensions.content`).
 - `eval.retrieval`: one per question and retrieval method, with its scores.
 - `eval.agent`: one per agent attempt, with the tools called, failures and the full transcript.
-- The service's own `mcp.tool`, `search.stage` and `ai.call` events, tagged with the run, suite and case.
+- `eval.stage`: one per pipeline check, with `path` (`write`, `read` or `use`), `stage` (for example `extract`, `levels`, `recall.semantic`, `citations`), `check` and a 0–1 score; `content` holds what was expected and what came back. `eval:pipeline` and `eval:retrieval` send these.
+- The service's own `mcp.tool`, `search.stage`, `write.stage`, `view.rebuild` and `ai.call` events, tagged with the run, suite and case.
 
 Set `EVAL_TELEMETRY=false` to keep a run local.
 
-The **Personal memory: evals and retrieval** workbook (`infra/workbook.bicep`) shows pass rates across runs, compares any baseline run with the current one case by case and metric by metric, compares retrieval methods and agent scenarios between the two runs, and charts tool, search-stage and model performance. Deploy it alone with:
+The **Personal memory: evals and retrieval** workbook (`infra/workbook.bicep`) has six tabs of tiles and charts: **Overview** (pass rates across runs), **Pipeline quality** (a 0–100% tile for every write, read and use step, the weakest checks, current vs baseline, and what was expected vs what came back), **Compare runs** (case by case and metric by metric), **Retrieval methods**, **Agent scenarios**, and **Service health** (tools, search stages, models, and the live write pipeline). Deploy it alone with:
 
 ```sh
 az deployment group create -g RESOURCE_GROUP -f infra/workbook.bicep -p appInsightsName=APP_INSIGHTS_NAME
@@ -179,7 +181,7 @@ The server sends telemetry to Application Insights when either setting is presen
 
 Azure OpenAI uses `AZURE_OPENAI_API_KEY` when set, otherwise Entra ID. Cosmos DB always uses Entra ID (managed identity in Azure); `COSMOS_KEY` is accepted only for the local emulator.
 
-Events: `mcp.tool` (every tool call, with duration, outcome and error code), `search.stage` (each retrieval stage with ranked candidate IDs, scores and timing), `ai.call` (model latency and token usage), exceptions for unexpected errors, plus HTTP requests and dependencies collected by the SDK. Pairing codes and capture tokens are always redacted.
+Events: `mcp.tool` (every tool call, with duration, outcome and error code), `search.stage` (each retrieval stage with ranked candidate IDs, scores and timing), `write.stage` (each remember step: `extract` with fact and people counts, `plan` with the intended outcome, `commit` once the write is stored, including approved proposals, and one `result` per attempt: saved, approval required, clarification or failed with the step and error code, including rejected request keys; replays of a finished request send none), `view.rebuild` (L0 topics and L1 entries, sent only once the change is stored), `ai.call` (model latency and token usage), exceptions for unexpected errors, plus HTTP requests and dependencies collected by the SDK. Pairing codes and capture tokens are always redacted.
 
 **Memory content is included by default.** Questions, answers, claim values, quotes and form values go into `customDimensions.content`. Application Insights keeps them for its retention period (90 days for this resource), and **forgetting a memory does not remove them**. Set `TELEMETRY_CONTENT=false` (the `telemetryContent` deployment parameter) to send only IDs, scores, counts and timings.
 

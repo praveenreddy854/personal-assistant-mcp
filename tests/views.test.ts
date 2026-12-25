@@ -4,6 +4,7 @@ import { gunzipSync } from 'node:zlib';
 import { Database, Tx, memberActor, ownerKey } from '../src/db.js';
 import { MemoryService } from '../src/memory.js';
 import { readView, rebuildViews } from '../src/views.js';
+import { telemetry, type TelemetryItem } from '../src/telemetry.js';
 import { ScriptedAI, context, extraction } from './helpers.js';
 
 // Use the real transaction overlay, optimistic writes, and revision checks.
@@ -55,6 +56,19 @@ it('builds both layers in the same commit as claims and serves all levels withou
     expect(result).toMatchObject({level,mode:'fast',used_claim_ids:saved.claim_ids,claims:[{value:'teal'}],evidence:[{source_id:saved.source_id,quote:'teal'}]});
   }
   expect(embed).not.toHaveBeenCalled();expect(answer).not.toHaveBeenCalled();expect(batch).not.toHaveBeenCalled();
+});
+
+it('reports a view rebuild only for the commit that stored it',async()=>{
+  const {remember,batch}=fixture(),items:TelemetryItem[]=[],stop=telemetry.listen(item=>items.push(item));
+  // Reject the first commit that carries rebuilt views; the transaction retries and stores them once.
+  const store=batch.getMockImplementation()!;let rejected=false;
+  batch.mockImplementation(async(actions:any[])=>{
+    if(!rejected&&actions.some(op=>op.resourceBody?.id==='views_context')){rejected=true;return {code:412};}
+    return store(actions);
+  });
+  try{await remember('teal');}finally{stop();}
+  expect(rejected).toBe(true);
+  expect(items.filter(i=>i.name==='view.rebuild')).toHaveLength(1);
 });
 
 it('repairs missing, stale or corrupted views and keeps the family subject scoped',async()=>{
@@ -181,7 +195,7 @@ it('does not infer laptop use from an inquiry, but still finds the question on r
 });
 
 it('replaces oversized views with an explicit fallback marker',async()=>{
-  const tx={revision:2,find:async()=>Array.from({length:2001},()=>({})),put:vi.fn(),get:async()=>({version:2,revision:2,overflow:true})} as unknown as Tx;
+  const tx={revision:2,find:async()=>Array.from({length:2001},()=>({})),put:vi.fn(),afterCommit:[],get:async()=>({version:2,revision:2,overflow:true})} as unknown as Tx;
   expect(await rebuildViews(tx)).toBeUndefined();
   expect(tx.put).toHaveBeenCalledTimes(2);
   expect(await readView(tx,'context')).toBeUndefined();
@@ -214,8 +228,10 @@ it('recovers when another worker finishes a journal between reading its head and
 });
 
 it('drops derived payloads before rejecting a valid large journal',async()=>{
-  const {actor,db,docs}=fixture();
+  const {actor,db,docs}=fixture();let dropped:boolean|undefined;
   await db.withVault(actor,true,async tx=>{
+    // view.rebuild reads this after the commit to report overflow instead of usable levels.
+    tx.afterCommit.push(()=>{dropped=tx.viewsDropped;});
     // The primary part fits the journal on its own, but the two extra
     // incompressible payloads would push it over the envelope.
     for(let i=0;i<2;i++){
@@ -226,6 +242,7 @@ it('drops derived payloads before rejecting a valid large journal',async()=>{
   expect(docs.get('vault').maintenance).toBeUndefined();
   expect(docs.get('sources_0').data.text.length).toBeGreaterThan(500000);
   for(const id of ['context','overview'])expect(docs.get('views_'+id).data).toEqual({id,revision:1});
+  expect(dropped).toBe(true);
 });
 
 it('routes collective and second-person questions to semantic recall',async()=>{
