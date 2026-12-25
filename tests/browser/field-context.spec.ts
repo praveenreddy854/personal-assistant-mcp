@@ -104,3 +104,30 @@ test('groups uniquely identified repeated rows, retires removed rows, bounds leg
   },fields[0].field_group);
   expect(await snapshot()).toEqual([]);
 });
+
+test('keeps a forgotten group when a row is remounted as a different control type',async({page})=>{
+  await page.route('https://intake.example/**',route=>route.fulfill({contentType:'text/html',body:`
+    <form><label id="row">Medication<input name="med" value="Aspirin"></label></form>`}));
+  await page.goto('https://intake.example/');
+  await page.evaluate(()=>{
+    const w=window as any;
+    w.events=[];
+    w.chrome??={};
+    w.chrome.runtime={sendMessage:async(message:any)=>{
+      if(message.type==='capture:get-context')return {bindingId:'test',frameId:0};
+      w.events.push(...message.events);return {queued:true};
+    }};
+  });
+  await page.addScriptTag({path:resolve('extension/capture.js')});
+  const snapshot=()=>page.evaluate(async()=>{
+    const w=window as any;
+    await w.__personalMemorySnapshot();
+    const events=w.events;w.events=[];return events;
+  });
+  const [field]=await snapshot();
+  await page.evaluate(group=>{
+    (window as any).__personalMemoryForgetFields('test',[],[group]);
+    document.getElementById('row')!.innerHTML='Medication<select name="med"><option value="asa">Aspirin</option></select>';
+  },field.field_group);
+  expect(await snapshot()).toEqual([]);
+});
