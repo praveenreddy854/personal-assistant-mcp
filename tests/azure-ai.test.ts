@@ -88,3 +88,14 @@ it('records a reply that fails decoding or domain validation as a failed call',a
     expect.objectContaining({kind:'memory_extraction',ok:'false',error_code:'ai_invalid_output'}),
     expect.objectContaining({kind:'memory_answer',ok:'false',error_code:'ai_invalid_output'})]);
 });
+it('records an answer citing an unknown claim, or with no citations or gaps, as a failed call',async()=>{
+  const reply=(content:unknown)=>new AzureAI(config(),(async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(content)}}]}),{status:200})) as any);
+  const records=[{claims:[{id:'11111111-1111-4111-8111-111111111111'}]}];
+  const items:TelemetryItem[]=[],stop=telemetry.listen(item=>items.push(item));
+  try{
+    await expect(reply({answer:'Yes.',used_claim_ids:['22222222-2222-4222-8222-222222222222'],missing_information:[],conflicts:[]}).answer('Q?',2,records)).rejects.toMatchObject({code:'ai_invalid_output'});
+    await expect(reply({answer:'Yes.',used_claim_ids:[],missing_information:[],conflicts:[]}).answer('Q?',2,records)).rejects.toMatchObject({code:'ai_invalid_output'});
+    expect((await reply({answer:'Yes.',used_claim_ids:[records[0]!.claims[0]!.id],missing_information:[],conflicts:[]}).answer('Q?',2,records)).answer).toBe('Yes.');
+  }finally{stop();}
+  expect(items.map(i=>i.properties.ok)).toEqual(['false','false','true']);
+});

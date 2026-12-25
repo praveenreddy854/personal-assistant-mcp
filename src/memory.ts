@@ -20,10 +20,13 @@ const unique=<T>(values:T[])=>[...new Set(values)];
 const markSelf=(tx:Tx,entities:any[])=>tx.self?entities.map(e=>({...e,is_self:e.id===tx.self})):entities;
 /** Calendar date in the user's timezone (YYYY-MM-DD); UTC when unknown. */
 const localDate=(timezone?:string)=>new Intl.DateTimeFormat('en-CA',{timeZone:timezone??'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-/** One retrieval stage: ranked candidate IDs and scores always; question and claim content when content telemetry is on. */
+/**
+ * One retrieval stage: ranked candidate IDs and scores always; question and claim content when content telemetry is on.
+ * IDs cover the full fused (80) and graph (200) lists, within one 8000-character property; content samples the top 60.
+ */
 function searchStage(method:string,start:number,question:string,hits:{claim:any;score?:number}[],props:Record<string,unknown>={},metrics:Record<string,number>={}){
-  const top=hits.slice(0,60);
-  telemetry.event('search.stage',{props:{method,candidate_ids:top.map(h=>h.claim.id),candidate_scores:top.map(h=>h.score===undefined?null:Math.round(h.score*1e4)/1e4),...props},
+  const ranked=hits.slice(0,200),top=hits.slice(0,60);
+  telemetry.event('search.stage',{props:{method,candidate_ids:ranked.map(h=>h.claim.id),candidate_scores:ranked.map(h=>h.score===undefined?null:Math.round(h.score*1e4)/1e4),...props},
     metrics:{duration_ms:elapsed(start),candidates:hits.length,...metrics},
     content:{question,candidates:top.map((h,rank)=>({rank:rank+1,id:h.claim.id,score:h.score,subject_id:h.claim.subject_id,predicate:h.claim.predicate,value:h.claim.value,qualifiers:h.claim.qualifiers,status:h.claim.status}))}});
 }

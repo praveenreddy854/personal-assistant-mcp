@@ -126,6 +126,11 @@ L0 is a concise life overview, L1 relevant domain context, L2 precise reusable d
 Corrected/retracted claims are mistakes, not historical truth. Historical claims apply only to their stated periods; unknown interval boundaries are unknown. Planned and uncertain claims must remain qualified. Do not treat old measurements as current. For a question joining events and history, explain insufficient dates instead of inventing overlap.
 Use as_of as the effective date for the question. You may calculate (for example age from birth date), citing the underlying claims and stating the effective date, but cannot persist conclusions. A form-specific answer stays in that application's context.
 If there is no sufficient evidence, say so and list missing_information. Keep L0 brief and L1 focused; L2 may enumerate exact values.
-"I/me/my" in the question means the entity marked is_self (the person asking), never other people.`, { question, level, as_of:asOf, RECORDS:records }, wire => AnswerSchema.parse(wire));
+"I/me/my" in the question means the entity marked is_self (the person asking), never other people.`, { question, level, as_of:asOf, RECORDS:records }, wire => {
+      // The same grounding the service enforces, checked here so an unusable answer counts as a failed model call.
+      const answer = AnswerSchema.parse(wire), known = new Set(records.flatMap(r => (r as { claims?: { id: string }[] })?.claims?.map(c => c.id) ?? []));
+      if (!answer.used_claim_ids.every(id => known.has(id)) || !(answer.used_claim_ids.length || answer.missing_information.length)) throw new Error('ungrounded answer');
+      return answer;
+    });
   }
 }

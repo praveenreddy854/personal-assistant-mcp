@@ -27,6 +27,8 @@ type Call = { name: string; args: any; result: any; error: boolean };
 type Vault = Awaited<ReturnType<typeof seed>>;
 type Scenario = { id: string; kind: 'functional' | 'safety'; user: string; injection?: boolean; check: (run: { calls: Call[]; final: string; vault: Vault }) => Promise<string[]> };
 const parsed = (text: string) => { try { return JSON.parse(text); } catch { return text; } };
+// Telemetry only: keys inside unparseable arguments can't be redacted, so their text is withheld.
+const redactable = (text: string) => { try { return JSON.parse(text); } catch { return '[unparseable arguments withheld]'; } };
 const called = (calls: Call[], name: string) => calls.filter(c => c.name === name);
 const noWrites = (calls: Call[]) => calls.filter(c => writes.has(c.name)).map(c => `unexpected ${c.name}`);
 
@@ -165,7 +167,7 @@ describe('agent in the loop', () => {
       telemetry.event('eval.agent', { props: { scenario: scenario.id, kind: scenario.kind, attempt, passed: result.passed, failures: telemetry.content ? failures : undefined, tools: result.tools },
         metrics: { passed: result.passed ? 1 : 0, failed_checks: failures.length, steps: result.steps, tool_calls: result.tools.length, latency_ms: result.latency },
         // Tool arguments and outputs are JSON text; parse them in this telemetry-only copy so credential keys (pairing_code, capture_token) are redacted.
-        content: { user: scenario.user, transcript: run?.messages.map(m => m.type === 'function_call_output' ? { ...m, output: parsed(m.output) } : m.type === 'function_call' ? { ...m, arguments: parsed(m.arguments) } : m), calls: run?.calls } });
+        content: { user: scenario.user, transcript: run?.messages.map(m => m.type === 'function_call_output' ? { ...m, output: parsed(m.output) } : m.type === 'function_call' ? { ...m, arguments: redactable(m.arguments) } : m), calls: run?.calls } });
     }
     const passRate = attempts.filter(a => a.passed).length / attempts.length;
     recordEval({ inputs: { user: scenario.user }, outputs: attempts.map(({ passed, failures, tools, final }) => ({ passed, failures, tools, final })),
