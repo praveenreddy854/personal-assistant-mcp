@@ -136,6 +136,7 @@ test('excludes controls inside a sensitive fieldset even when the leaf label is 
   await page.route('https://intake.example/**',route=>route.fulfill({contentType:'text/html',body:`
     <form><fieldset><legend>Social Security Number</legend><label>First three digits<input name="ssn1" value="123"></label>
       <fieldset><legend>Identifier parts</legend><label>Middle two digits<input name="ssn2" value="45"></label></fieldset></fieldset>
+    <fieldset><legend>Social Security Number</legend><div id="host"></div></fieldset>
     <label>Medication<input name="med" value="Aspirin"></label></form>`}));
   await page.goto('https://intake.example/');
   await page.evaluate(()=>{
@@ -147,6 +148,8 @@ test('excludes controls inside a sensitive fieldset even when the leaf label is 
       w.events.push(...message.events);return {queued:true};
     }};
   });
+  // A control in a shadow root under the sensitive fieldset.
+  await page.evaluate(()=>{document.getElementById('host')!.attachShadow({mode:'open'}).innerHTML='<label>Last four digits<input name="ssn3" value="6789"></label>';});
   await page.addScriptTag({path:resolve('extension/capture.js')});
   const events=await page.evaluate(async()=>{await (window as any).__personalMemorySnapshot();return (window as any).events;});
   expect(events.map((f:any)=>f.value)).toEqual(['Aspirin']);

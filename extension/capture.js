@@ -49,7 +49,9 @@
         let fieldLabel=label(element),value,display;
         const legend=element.closest('fieldset')?.querySelector('legend')?.textContent?.trim();
         // A sensitive group (e.g. a "Social Security Number" fieldset, at any nesting level) covers each of its parts.
-        const legends=[];for(let set=element.closest('fieldset');set;set=set.parentElement?.closest('fieldset'))legends.push(set.querySelector(':scope > legend')?.textContent??'');
+        // Walk composed ancestors so a control in a shadow root still sees the host's fieldsets.
+        const legends=[];
+        for(let node=element;node;node=node.parentElement??node.getRootNode().host)if(node.localName==='fieldset')legends.push(node.querySelector(':scope > legend')?.textContent??'');
         if(/\b(?:password|passcode|one[ -]time code|verification code|cvv|cvc|credit card number|social security number|ssn)\b/i.test(`${legends.join(' ')} ${fieldLabel}`))continue;
         if(type==='radio'){
           if(radioSeen.has(identity))continue;radioSeen.add(identity);
