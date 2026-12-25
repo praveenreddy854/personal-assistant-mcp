@@ -67,9 +67,9 @@
         const suffix=type==='checkbox'?`|${element.value}|${fieldLabel}`:'',base=identity+suffix;
         const {key,digest}=await controlKey(element,base,type);
         // Rows sharing a name are one logical group even when each control has a
-        // unique ID. Its rows cannot be told apart after a remount or reload.
-        const groupBase=scope+`${element.name||element.id||label(element)||index}|${type}`+suffix;
-        const group=groupBase===base?digest:await opaque(groupBase);
+        // unique ID. Its rows cannot be told apart after a remount or reload, nor
+        // after a remount as another control type or answer representation.
+        const group=await opaque(scope+`${element.name||element.id||label(element)||index}`);
         live.set(group,(live.get(group)??0)+1);
         if(forgotten.has(key)||forgottenGroups.has(group))continue;
         present.set(key,{node:new WeakRef(element),digest,group,form:form&&new WeakRef(form)});

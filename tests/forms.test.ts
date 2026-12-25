@@ -205,6 +205,51 @@ it('redacts a finalized answer matched only by its label, and forgets claims it 
   expect(form.text).not.toMatch(/05-12|May/);
   expect((await rows(f,'claims')).map(c=>c.value)).toEqual(['English']);
 });
+it('replays a forgotten field group from the receipt when the backup predates its capture',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'medication',value:'Aspirin',quote:'Aspirin',value_quote:'Aspirin'}]));
+  const saved=await f.memory.remember(f.actor,'Aspirin',context,randomUUID()) as any;
+  const session=await paired(),group='d'.repeat(64),field={...event('Aspirin',1,'Medication'),field_group:group};
+  await f.forms.capture(session.capture_token,{events:[field]});
+  const pending=await f.memory.proposeForget(f.actor,saved.claim_ids,'Forget medication');
+  const result=await f.memory.decide(f.actor,pending.proposal_id,'approve','Forget medication') as any;
+  const receipt=ReceiptSchema.parse((await rows(f,'deletion_receipts',{where:{id:result.receipt_id}}))[0]);
+  // A restored backup taken before this capture has neither the field nor its tombstone.
+  await f.db.withVault(f.actor,true,async tx=>{for(const row of await tx.find('field_tombstones'))await tx.remove('field_tombstones',row.id);});
+  await reapplyDeletionReceipt(f.db,receipt);
+  expect((await rows(f,'field_tombstones')).map(t=>[t.field_key,t.field_group])).toEqual([[field.field_key,group]]);
+});
+it('redacts a finalized form answer on replay even when the backup predates the forgotten claim',async()=>{
+  const session=await paired(),key=randomUUID();
+  const birth={...event('05-12',1,'Date of birth'),display:'May 12'};
+  await f.forms.capture(session.capture_token,{events:[birth,{...event('English',2,'Language'),field_key:randomUUID()}]});
+  await f.forms.finalize(f.actor,session.session_id,context,key);
+  await f.forms.checkpoint(session.capture_token,(await f.forms.status(session.capture_token)).snapshot_challenge,0);
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'language',value:'English',quote:'English',value_quote:'English'}]));
+  await f.forms.finalize(f.actor,session.session_id,context,key);
+  const backup=await f.db.container.items.query<any>({query:"SELECT * FROM c WHERE c.vault_id=@vault AND ARRAY_CONTAINS(@kinds,c.kind)",parameters:[{name:'@vault',value:f.vault},{name:'@kinds',value:['sources','form_fields','form_revisions']}]},{partitionKey:f.vault}).fetchAll();
+  f.ai.extractions.push(extraction(f.vault,[{predicate:'date_of_birth',value:'May 12',quote:'Birthday May 12',value_quote:'May 12'}]));
+  const saved=await f.memory.remember(f.actor,'Birthday May 12',context,randomUUID()) as any;
+  const proposal=await f.memory.proposeForget(f.actor,saved.claim_ids,'Forget birthday');
+  const result=await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget birthday') as any;
+  const form=async()=>(await rows(f,'sources',{where:{form_session_id:session.session_id}}))[0].text as string;
+  expect(await form()).not.toMatch(/05-12|May 12/);
+  for(const row of backup.resources){const { _rid,_self,_etag,_attachments,_ts,...document}=row;await f.db.container.items.upsert(document);}
+  expect(await form()).toContain('05-12');
+  await reapplyDeletionReceipt(f.db,ReceiptSchema.parse((await rows(f,'deletion_receipts',{where:{id:result.receipt_id}}))[0]));
+  expect(await form()).not.toMatch(/05-12|May 12/);
+  expect(await form()).toContain('English');
+});
+it('forgets claims whose only evidence loses a forgotten entity name',async()=>{
+  f.ai.extractions.push(extraction(f.vault,[
+    {subject_ref:'friend',predicate:'name',value:'Alex',quote:'My friend is Alex.',value_quote:'Alex'},
+    {subject_ref:'friend',predicate:'biography',value:'Alex is an engineer',quote:'Alex is an engineer',value_quote:'Alex is an engineer'}
+  ],[{ref:'friend',existing_id:null,kind:'person',name:'Alex',aliases:[]}]));
+  const saved=await f.memory.remember(f.actor,'My friend is Alex. Alex is an engineer.',context,randomUUID()) as any;
+  const proposal=await f.memory.proposeForget(f.actor,[saved.claim_ids[0]],'Forget Alex') as any;
+  expect(proposal.preview.claims).toEqual(expect.arrayContaining([expect.objectContaining({id:saved.claim_ids[1],loses_only_support:true})]));
+  await f.memory.decide(f.actor,proposal.proposal_id,'approve','Forget Alex');
+  expect(await rows(f,'claims')).toEqual([]);
+});
 it('supports re-pairing an unfinished form and revokes the previous capture token',async()=>{
   const session=await paired(),again=await f.forms.pairAgain(f.actor,session.session_id);
   const pair=await f.forms.pair(again.pairing_code,'https://forms.example');
