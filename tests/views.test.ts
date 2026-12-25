@@ -244,3 +244,12 @@ it('drops derived payloads before rejecting a valid large journal',async()=>{
   for(const id of ['context','overview'])expect(docs.get('views_'+id).data).toEqual({id,revision:1});
   expect(dropped).toBe(true);
 });
+
+it('routes collective and second-person questions to semantic recall',async()=>{
+  const {remember,lookup,memory}=fixture();
+  await remember('teal');
+  const slow=vi.spyOn(memory,'recall').mockResolvedValue({answer:'semantic'} as any);
+  for(const question of ['What is our preferred color?','What preferred color do you have?'])expect((await lookup(question)).answer,question).toBe('semantic');
+  expect((await lookup('What is my preferred color?')).mode).toBe('fast');
+  expect(slow).toHaveBeenCalledTimes(2);
+});

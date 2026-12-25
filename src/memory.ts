@@ -313,7 +313,8 @@ export class MemoryService {
       for(const revision of await tx.find('form_revisions',{where:{session_id,field_key}}))await tx.remove('form_revisions',revision.id);
       // Receipt replay removes an already-forgotten field again, possibly from a
       // backup that predates its capture. Keep its group.
-      const group=(await tx.get('form_fields',id))?.field_group??(await tx.get('field_tombstones',id))?.field_group??field.field_group;
+      // The receipt's group is what was forgotten; a restored field may carry an older one.
+      const group=field.field_group??(await tx.get('field_tombstones',id))?.field_group??(await tx.get('form_fields',id))?.field_group;
       const ref={session_id,field_key,...(group?{field_group:group}:{})};
       await tx.remove('form_fields',id);await tx.put('field_tombstones',id,ref);refs.push(ref);
       const session=await tx.get('form_sessions',field.session_id);if(session)await tx.set('form_sessions',session.id,{revision:session.revision+1,checkpoint_revision:null});
