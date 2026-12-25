@@ -303,14 +303,35 @@ export class MemoryService {
     for(const item of await tx.find('claim_evidence',{where:{source_id:ids}}))await tx.remove('claim_evidence',item.id);
     for(const id of ids)await tx.remove('sources',id);
   }
-  async removeFields(tx:Tx,fields:{session_id:string;field_key:string}[]){
+  async removeFields(tx:Tx,fields:{session_id:string;field_key:string;field_group?:string}[]){
+    const refs=[];
     for(const field of [...new Map(fields.map(f=>[fieldId(f.session_id,f.field_key),f])).values()]){
-      const id=fieldId(field.session_id,field.field_key);
-      for(const revision of await tx.find('form_revisions',{where:field}))await tx.remove('form_revisions',revision.id);
-      // Receipt replay removes an already-forgotten field again. Keep its group.
-      const group=(await tx.get('form_fields',id))?.field_group??(await tx.get('field_tombstones',id))?.field_group;
-      await tx.remove('form_fields',id);await tx.put('field_tombstones',id,{...field,...(group?{field_group:group}:{})});
+      const id=fieldId(field.session_id,field.field_key),{session_id,field_key}=field;
+      for(const revision of await tx.find('form_revisions',{where:{session_id,field_key}}))await tx.remove('form_revisions',revision.id);
+      // Receipt replay removes an already-forgotten field again, possibly from a
+      // backup that predates its capture. Keep its group.
+      const group=(await tx.get('form_fields',id))?.field_group??(await tx.get('field_tombstones',id))?.field_group??field.field_group;
+      const ref={session_id,field_key,...(group?{field_group:group}:{})};
+      await tx.remove('form_fields',id);await tx.put('field_tombstones',id,ref);refs.push(ref);
       const session=await tx.get('form_sessions',field.session_id);if(session)await tx.set('form_sessions',session.id,{revision:session.revision+1,checkpoint_revision:null});
+    }
+    return refs;
+  }
+  private async redactSource(tx:Tx,sourceId:string,original:string,spans:{start:number;end:number}[],removedIds:Set<string>){
+    const redacted=redact(original,spans);await tx.set('sources',sourceId,{text:redacted,redacted:true});
+    const survivors=(await tx.find('claim_evidence',{where:{source_id:sourceId}})).filter(e=>!removedIds.has(e.claim_id));
+    for(const survivor of survivors){
+      const quote=redact(survivor.quote,spans.map(s=>({start:s.start-survivor.quote_start,end:s.end-survivor.quote_start})));
+      const valueQuote=redact(survivor.value_quote,spans.map(s=>({start:s.start-survivor.value_start,end:s.end-survivor.value_start})));
+      await tx.set('claim_evidence',survivor.id,{quote,value_quote:valueQuote,quote_start:Math.max(0,redacted.indexOf(quote)),value_start:Math.max(0,redacted.indexOf(valueQuote))});
+    }
+  }
+  /** Receipt replay: remove forgotten answers from restored form text, even when the forgotten claims predate the backup. */
+  async redactFieldLines(tx:Tx,refs:{session_id:string;field_key:string}[]){
+    const sources=refs.length?await tx.find('sources',{where:{form_session_id:unique(refs.map(r=>r.session_id))}}):[];
+    for(const source of sources){
+      const spans=refs.filter(r=>r.session_id===source.form_session_id).flatMap(r=>fieldLine(source.text,r.field_key)??[]);
+      if(spans.length)await this.redactSource(tx,source.id,source.text,spans,new Set());
     }
   }
   private async cleanupEntities(tx:Tx,ids:string[]){
@@ -356,16 +377,24 @@ export class MemoryService {
   private async forgetScope(tx:Tx,targets:any[]){
     for(;;){
       const evidence=await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:targets.map(c=>c.id)}}));
+      // A forgotten entity name also leaves every quote about that entity.
+      const entities=await tx.find('entities',{where:{id:unique(targets.map(t=>t.subject_id))}});
+      const labels=entities.flatMap(entity=>targets.filter(t=>t.subject_id===entity.id&&typeof t.value==='string'&&[entity.name,...entity.aliases].includes(t.value)).map(t=>({id:entity.id,value:t.value as string})));
+      const labelClaims=labels.length?await tx.find('claims',{or:[{subject_id:labels.map(label=>label.id)},{object_id:labels.map(label=>label.id)}]}):[];
+      const labelEvidence=labelClaims.length?await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:labelClaims.map(c=>c.id)}})):[];
       const fields=await this.forgetFields(tx,targets,evidence);
       // A previewed field's answer also leaves its finalized form text, even
       // when no claim evidence links to that field.
       const forms=fields.length?await tx.find('sources',{where:{form_session_id:unique(fields.map(f=>f.session_id))}}):[];
-      const texts=new Map<string,string>([...evidence.map(e=>[e.source_id,e.text] as [string,string]),...forms.map(row=>[row.id,row.text] as [string,string])]);
+      const texts=new Map<string,string>([...[...evidence,...labelEvidence].map(e=>[e.source_id,e.text] as [string,string]),...forms.map(row=>[row.id,row.text] as [string,string])]);
       const ids=new Set(targets.map(c=>c.id)),sourceIds=[...texts.keys()];
       const literals=unique(evidence.map(e=>e.value_quote as string).filter(Boolean));
       const spans=new Map(sourceIds.map(id=>[id,forgetSpans(evidence.filter(e=>e.source_id===id),literals)]));
       for(const row of forms)for(const field of fields)if(field.session_id===row.form_session_id){
         const line=fieldLine(row.text,field.field_key);if(line)spans.get(row.id)!.push(line);
+      }
+      for(const label of labels)for(const row of labelEvidence){
+        let offset=row.quote.indexOf(label.value);while(offset>=0){spans.get(row.source_id)!.push({start:row.quote_start+offset,end:row.quote_start+offset+label.value.length});offset=row.quote.indexOf(label.value,offset+label.value.length);}
       }
       const others=sourceIds.length?(await tx.find('claim_evidence',{where:{source_id:sourceIds,relation:'supports'}})).filter(e=>!ids.has(e.claim_id)):[];
       const erased=new Set(others.filter(e=>!evident({...e,value_quote:redact(e.value_quote??'',spans.get(e.source_id)!.map(s=>({start:s.start-e.value_start,end:s.end-e.value_start})))})).map(e=>e.id));
@@ -373,39 +402,21 @@ export class MemoryService {
       const supports=candidates.length?await tx.find('claim_evidence',{where:{claim_id:candidates,relation:'supports'}}):[];
       // Evidence redacted by an earlier forget is no longer support either.
       const dependent=candidates.filter(id=>!supports.some(e=>e.claim_id===id&&!erased.has(e.id)&&evident(e)));
-      if(!dependent.length)return {targets,evidence,fields,sources:sourceIds.map(id=>({id,text:texts.get(id)!,spans:spans.get(id)!}))};
+      if(!dependent.length)return {targets,evidence,fields,labels,labelEvidence,sources:sourceIds.map(id=>({id,text:texts.get(id)!,spans:spans.get(id)!}))};
       targets=[...targets,...await tx.find('claims',{where:{id:dependent}})];
     }
   }
   async applyForget(tx:Tx,payload:{lineages:string[]},approvedScope?:string){
     const selected=await tx.find('claims',{where:{lineage_id:payload.lineages}});
     requireThat(selected.length,'not_found','The selected memories no longer exist.',404);
-    const {targets,evidence,fields:scope,sources}=await this.forgetScope(tx,selected);
-    const labels=await tx.find('entities',{where:{id:unique(targets.map(t=>t.subject_id))}});
-    const forgottenLabels=labels.flatMap(entity=>targets.filter(t=>t.subject_id===entity.id&&typeof t.value==='string'&&[entity.name,...entity.aliases].includes(t.value)).map(t=>({id:entity.id,value:t.value as string})));
-    const labelClaims=forgottenLabels.length?await tx.find('claims',{or:[{subject_id:forgottenLabels.map(label=>label.id)},{object_id:forgottenLabels.map(label=>label.id)}]}):[];
-    const labelEvidence=labelClaims.length?await this.hydrateEvidence(tx,await tx.find('claim_evidence',{where:{claim_id:labelClaims.map(c=>c.id)}})):[];
+    const {targets,evidence,fields:scope,labels:forgottenLabels,labelEvidence,sources}=await this.forgetScope(tx,selected);
     // Only administrative receipt replay runs without an interactive approval.
     requireThat(approvedScope===undefined||approvedScope===forgetHash(scope,targets),'stale_proposal','The affected form fields changed. Review a new forget proposal.',409);
     const fields=scope.map(({session_id,field_key})=>({session_id,field_key}));
     const sourceIds=unique([...evidence,...labelEvidence].map(e=>e.source_id as string));
     const removedIds=new Set(targets.map(c=>c.id));
-    for(const sourceId of unique([...sources.map(s=>s.id),...sourceIds])){
-      const scoped=sources.find(s=>s.id===sourceId),labelRows=labelEvidence.filter(e=>e.source_id===sourceId);
-      const original=(scoped?.text??labelRows[0].text) as string;
-      const spans=[...scoped?.spans??[]];
-      for(const label of forgottenLabels)for(const row of labelRows){
-        let offset=row.quote.indexOf(label.value);while(offset>=0){spans.push({start:row.quote_start+offset,end:row.quote_start+offset+label.value.length});offset=row.quote.indexOf(label.value,offset+label.value.length);}
-      }
-      const redacted=redact(original,spans);await tx.set('sources',sourceId,{text:redacted,redacted:true});
-      const survivors=(await tx.find('claim_evidence',{where:{source_id:sourceId}})).filter(e=>!removedIds.has(e.claim_id));
-      for(const survivor of survivors){
-        const quote=redact(survivor.quote,spans.map(s=>({start:s.start-survivor.quote_start,end:s.end-survivor.quote_start})));
-        const valueQuote=redact(survivor.value_quote,spans.map(s=>({start:s.start-survivor.value_start,end:s.end-survivor.value_start})));
-        await tx.set('claim_evidence',survivor.id,{quote,value_quote:valueQuote,quote_start:Math.max(0,redacted.indexOf(quote)),value_start:Math.max(0,redacted.indexOf(valueQuote))});
-      }
-    }
-    await this.removeFields(tx,fields);await this.removeClaims(tx,targets.map(c=>c.id));
+    for(const source of sources)await this.redactSource(tx,source.id,source.text,source.spans,removedIds);
+    const refs=await this.removeFields(tx,fields);await this.removeClaims(tx,targets.map(c=>c.id));
     for(const label of forgottenLabels){
       const entity=await tx.get('entities',label.id),name=entity.name===label.value?`[${entity.kind} ${entity.id.slice(0,8)}]`:entity.name,aliases=entity.aliases.filter((alias:string)=>alias!==label.value);
       await tx.set('entities',label.id,{name,aliases,search_tokens:tokens([name,...aliases].join(' '))});
@@ -413,7 +424,7 @@ export class MemoryService {
     for(const sourceId of sourceIds)if(!(await tx.find('claim_evidence',{where:{source_id:sourceId},limit:1})).length)await tx.remove('sources',sourceId);
     await this.cleanupEntities(tx,targets.flatMap(c=>[c.subject_id,c.object_id]));
     const invalidated=await this.invalidateCopies(tx),receipt=randomUUID();
-    await tx.put('deletion_receipts',receipt,{vault_id:tx.vault,lineage_ids:payload.lineages,source_ids:sourceIds,field_refs:fields,removed_claims:targets.length,claim_ids:targets.map(c=>c.id),session_ids:[],request_keys:invalidated,created_at:now()});
+    await tx.put('deletion_receipts',receipt,{vault_id:tx.vault,lineage_ids:payload.lineages,source_ids:sourceIds,field_refs:refs,removed_claims:targets.length,claim_ids:targets.map(c=>c.id),session_ids:[],request_keys:invalidated,created_at:now()});
     await this.db.bump(tx);
     return {status:'forgotten',receipt_id:receipt,removed_claims:targets.length,backup_note:'Backups expire under the configured retention policy. Replay deletion receipts before serving restored data.'};
   }
