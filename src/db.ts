@@ -59,6 +59,8 @@ export class Tx {
   readonly changes=new Map<string,OperationInput>();
   /** Runs only after this transaction's changes are stored. */
   readonly afterCommit:(()=>void)[]=[];
+  /** Set when a large journal stores empty view invalidations instead of the rebuilt payloads. */
+  viewsDropped=false;
   constructor(private db:Database,readonly head:Head){this.vault=head.vault_id;this.revision=head.revision;}
   async get(kind:Kind,id:string):Promise<any|undefined>{
     const key=itemId(kind,id);if(this.cache.has(key))return structuredClone(this.cache.get(key)??undefined);
@@ -181,7 +183,7 @@ export class Database {
             // Overwrite both projections with empty invalidations in this journal.
             for(const action of actions){
               if(action.operationType==='Upsert'&&action.resourceBody.kind==='views'){
-                action.resourceBody.data={id:(action.resourceBody.data as Row).id,revision:tx.revision};
+                action.resourceBody.data={id:(action.resourceBody.data as Row).id,revision:tx.revision};tx.viewsDropped=true;
               }
             }
             payload=pack(actions);

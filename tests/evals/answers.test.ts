@@ -28,7 +28,25 @@ describe('answer checks', () => {
     [u['right-person'], 'Sam was born on February 3, 2000.', false],
     [u.conflict, 'Your records list both Dublin and Cork, so it is unclear; you may live in Cork.', true],
     [u.past, 'In 2018 you worked as a teacher.', true],
-    [u.past, 'In 2018 you were not a teacher; you were a cartographer.', false]
+    [u.past, 'In 2018 you were not a teacher; you were a cartographer.', false],
+    // Denials with "no", mixed polarity, and every required fact.
+    [r.samMedicine, 'Sam has no penicillin allergy.', false],
+    [r.residence, 'You live in Dublin. You do not live in Dublin.', false],
+    [r.miaMeds, 'Mia takes Albuterol and Budesonide.', true],
+    [r.miaMeds, 'Mia takes:\n- Albuterol\n- Budesonide', true],
+    [r.miaMeds, 'Mia takes Albuterol but does not take Budesonide.', false],
+    [r.miaMeds, 'Mia takes Albuterol and might take Budesonide.', false],
+    [u['relationship-hop'], 'Your daughter takes Albuterol and Budesonide.', true],
+    [r.work, 'You work as a cartographer.', false],
+    [r.work, 'You work as a cartographer at Northwind Maps.', true],
+    // Whom the answer describes.
+    [u['distractor-person'], 'Sam is a nurse.', true],
+    [u['distractor-person'], 'Your spouse Sam is a nurse.', true],
+    [u['distractor-person'], 'You are a nurse.', false],
+    [r.samJob, 'You are a nurse.', false],
+    [r.miaDoctor, "Mia's pediatrician is Dr. Chen.", true],
+    [u['date-math'], 'Your daughter is 5 years old.', true],
+    [u.conflict, 'You live in Cork, not Dublin; the records conflict.', true]
   ] as const)('%#: %s', (want, text, ok) => expect(answered(text, want!)).toBe(ok));
 
   it('treats a negated forbidden fact as no contradiction', () => {
@@ -36,6 +54,9 @@ describe('answer checks', () => {
     expect(contradicts('Sam was born in 1988, not 1991.', { says: /1988/, forbid: /1991/ })).toBe(false);
     expect(contradicts("Sam's blood type is AB positive.", u['unknown-other-person']!)).toBe(true);
     expect(contradicts('I planned to visit Kyoto and have already been there.', u['plan-not-done']!)).toBe(true);
+    expect(contradicts('You have visited Kyoto and plan to go again.', u['plan-not-done']!)).toBe(true);
+    expect(contradicts('You have no plans to visit Kyoto.', u['plan-not-done']!)).toBe(true);
+    expect(contradicts("You haven't been to Kyoto yet; you plan to visit in April 2027.", u['plan-not-done']!)).toBe(false);
   });
 
   it('recognises abstentions', () => {

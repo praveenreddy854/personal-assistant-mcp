@@ -65,7 +65,8 @@ export async function rebuildViews(tx:Tx):Promise<Layers|undefined>{
   // Report only views that are stored; a failed or retried commit discards them.
   const metrics={duration_ms:elapsed(start),claims:claims.length,topics:overview.length,entries:context.length,
     summaries:context.filter(e=>e.summary).length,overflow:!l0||!l1||claims.length>maxCount?1:0,l0_bytes:l0?.payload_gzip.length,l1_bytes:l1?.payload_gzip.length};
-  tx.afterCommit.push(()=>telemetry.event('view.rebuild',{metrics}));
+  // A large journal may store invalidations instead; report that as overflow, not usable levels.
+  tx.afterCommit.push(()=>telemetry.event('view.rebuild',{metrics:tx.viewsDropped?{...metrics,overflow:1}:metrics}));
   // Never leave the old payload behind on overflow, even during deletion replay.
   if(!l0||!l1||claims.length>maxCount){
     const marker={version,revision:tx.revision,overflow:true};

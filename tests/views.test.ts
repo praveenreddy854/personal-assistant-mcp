@@ -217,8 +217,10 @@ it('recovers when another worker finishes a journal between reading its head and
 });
 
 it('drops derived payloads before rejecting a valid large journal',async()=>{
-  const {actor,db,docs}=fixture();
+  const {actor,db,docs}=fixture();let dropped:boolean|undefined;
   await db.withVault(actor,true,async tx=>{
+    // view.rebuild reads this after the commit to report overflow instead of usable levels.
+    tx.afterCommit.push(()=>{dropped=tx.viewsDropped;});
     // The primary part fits the journal on its own, but the two extra
     // incompressible payloads would push it over the envelope.
     for(let i=0;i<2;i++){
@@ -229,4 +231,5 @@ it('drops derived payloads before rejecting a valid large journal',async()=>{
   expect(docs.get('vault').maintenance).toBeUndefined();
   expect(docs.get('sources_0').data.text.length).toBeGreaterThan(500000);
   for(const id of ['context','overview'])expect(docs.get('views_'+id).data).toEqual({id,revision:1});
+  expect(dropped).toBe(true);
 });

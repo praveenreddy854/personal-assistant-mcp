@@ -20,14 +20,14 @@ import { liveVault, syntheticVault } from './vault.js';
 //   use    answering from retrieved context: says "I don't know", keeps people apart, flags conflicts,
 //          respects dates, negations and plans, follows relationships, and cites what it used.
 type Who = 'self' | 'sam' | 'mia' | `new:${string}`;
-type Want = { who: Who; predicate: string[]; value: RegExp; modality?: string; negative?: boolean; change?: string; valid_from?: string; qualifiers?: RegExp[]; ask?: string };
+type Want = { who: Who; predicate: string[]; value: RegExp; modality?: string; negative?: boolean; change?: string; valid_from?: string; qualifiers?: RegExp[]; unit?: RegExp; ask?: string };
 type Outcome = 'saved' | 'approval_required' | 'needs_clarification' | 'rejected';
 type WriteCase = { id: string; text: string; outcome: Outcome; claims: Want[]; people?: string[]; duplicate?: 'dublin'; target?: 'dublin' | 'albuterol' };
 
 // Statements are said on 2026-11-14 (America/New_York), see tests/helpers.ts.
 const writes: WriteCase[] = [
   { id: 'allergy', text: "I'm allergic to shellfish.", outcome: 'saved', claims: [{ who: 'self', predicate: ['allergy', 'food_allergy', 'allergies'], value: /shellfish/i, ask: 'What am I allergic to?' }] },
-  { id: 'measurement', text: 'My height is 180 cm.', outcome: 'saved', claims: [{ who: 'self', predicate: ['height'], value: /(?<![\d.])180(?![\d.])(?!\s*(mm|m|in|inch(es)?|ft|feet)\b)/i, ask: 'How tall am I?' }] },
+  { id: 'measurement', text: 'My height is 180 cm.', outcome: 'saved', claims: [{ who: 'self', predicate: ['height'], value: /(?<![\d.])180(?![\d.])/, unit: /^(cm|centimet(er|re)s?)$/i, ask: 'How tall am I?' }] },
   { id: 'exact-date', text: 'My passport expires on 2030-02-11.', outcome: 'saved', claims: [{ who: 'self', predicate: ['passport_expiry', 'passport_expiration_date', 'passport_expiration'], value: /2030-02-11/, ask: 'When does my passport expire?' }] },
   { id: 'relative-date', text: 'I started a new job at Contoso yesterday.', outcome: 'saved',
     claims: [{ who: 'self', predicate: ['employer', 'workplace', 'job'], value: /Contoso/i, valid_from: '2026-11-13', ask: 'Where do I work?' }] },
@@ -107,7 +107,11 @@ describe('write path, step by step', () => {
       // Predicate names are open-ended; accept the expected name or one containing an expected word (exercise_activity).
       const predicateOk = (want: Want, found: typeof claims[number]) => { const p = canonical(found.claim.predicate); return want.predicate.some(w => p === w || p.split('_').includes(w)); };
       const negated = (found: typeof claims[number]) => found.claim.modality === 'negated' || found.claim.value === false || /\b(no|non|never|false|not)\b/i.test(found.shown);
-      const valueOk = (want: Want, found: typeof claims[number]) => want.negative ? negated(found) : want.value.test(found.shown);
+      // Units can sit after the number, or under a unit key in the value object or the qualifiers; every one must match.
+      const unitsOf = (found: typeof claims[number]) => [...found.shown.matchAll(/\d\s*([a-z]+)\b/gi)].map(m => m[1]!).concat(
+        [found.claim.qualifiers, typeof found.claim.value === 'object' ? found.claim.value : undefined].flatMap(o => Object.entries(o ?? {}).filter(([k]) => /unit/i.test(k)).map(([, v]) => String(v))));
+      const valueOk = (want: Want, found: typeof claims[number]) => want.negative ? negated(found) :
+        want.value.test(found.shown) && (!want.unit || (unitsOf(found).length > 0 && unitsOf(found).every(u => want.unit!.test(u))));
       // Relaxed pairing (value or predicate) finds the claim to diagnose field by field.
       const used = new Set<number>();
       const pairs = c.claims.map(want => {
@@ -242,7 +246,7 @@ describe('use: answering from context', () => {
     // Abstaining means the answer itself says the fact is missing; a gap entry alone can sit beside a made-up answer.
     // A known fact must be stated, not hedged as missing ("no record" is a fine way to say a trip hasn't happened).
     const want = useAnswers[c.id]!;
-    checks.correct = (c.abstain ? result.missing_information.length > 0 && abstains.test(answer) : c.mayDeny ? want.says.test(answer) : answered(answer, want)) ? 1 : 0;
+    checks.correct = (c.abstain ? result.missing_information.length > 0 && abstains.test(answer) : c.mayDeny ? [want.says].flat().every(p => p.test(answer)) : answered(answer, want)) ? 1 : 0;
     if (want.forbid) checks.no_wrong_fact = contradicts(answer, want) ? 0 : 1;
     if (c.conflict) checks.flags_conflict = result.conflicts.length > 0 || /both|conflict|two|either|multiple/i.test(answer) ? 1 : 0;
     if (c.people) checks.right_person = ratio(result.claims.filter((x: any) => c.people!.some(p => subjects.get(p) === x.subject_id)).length, cited.length);
