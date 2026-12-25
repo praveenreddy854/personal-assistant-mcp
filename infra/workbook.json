@@ -1599,7 +1599,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "customEvents\n| where name == 'eval.retrieval' and tostring(customDimensions.run_id) in ('{RCurrent}', '{RBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{RCurrent}', 'current', 'baseline'), method = tostring(customDimensions.method)\n| summarize mrr = avg(todouble(customMeasurements.mrr)) by question = tostring(customDimensions.question_id), method, run\n| summarize delta = round(sumif(mrr, run == 'current') - sumif(mrr, run == 'baseline'), 2) by question, method\n| evaluate pivot(method, take_any(delta), question)\n| order by question asc",
+              "query": "customEvents\n| where name == 'eval.retrieval' and tostring(customDimensions.run_id) in ('{RCurrent}', '{RBaseline}')\n| extend run = iff(tostring(customDimensions.run_id) == '{RCurrent}', 'current', 'baseline'), method = tostring(customDimensions.method)\n| summarize mrr = avg(todouble(customMeasurements.mrr)) by question = tostring(customDimensions.question_id), method, run\n| summarize delta = round(sumif(mrr, run == 'current') - sumif(mrr, run == 'baseline'), 2), runs = dcount(run) by question, method\n| where runs == 2 // a question asked in only one run (subset rerun) is not compared\n| evaluate pivot(method, take_any(delta), question)\n| order by question asc",
               "size": 0,
               "title": "Change per question vs baseline (red = got worse)",
               "queryType": 0,
@@ -1874,7 +1874,7 @@
             "type": 3,
             "content": {
               "version": "KqlItem/1.0",
-              "query": "customEvents\n| where name == 'eval.agent' and tostring(customDimensions.run_id) == '{ACurrent}'\n| extend scenario = tostring(customDimensions.scenario), scenario_kind = tostring(customDimensions.kind)\n| where tostring(customDimensions.passed) == 'false'\n| project scenario, attempt = tostring(customDimensions.attempt), failures = tostring(customDimensions.failures), tools = tostring(customDimensions.tools),\n    transcript = tostring(customDimensions.content)\n| order by scenario asc",
+              "query": "customEvents\n| where name == 'eval.agent' and tostring(customDimensions.run_id) == '{ACurrent}'\n| extend scenario = tostring(customDimensions.scenario), scenario_kind = tostring(customDimensions.kind)\n| where tostring(customDimensions.passed) == 'false'\n| project scenario, attempt = tostring(customDimensions.attempt), failures = tostring(customDimensions.failures), tools = tostring(customDimensions.tools),\n    transcript = strcat(tostring(customDimensions.content), tostring(customDimensions.content_2), tostring(customDimensions.content_3), tostring(customDimensions.content_4))\n| order by scenario asc",
               "size": 0,
               "title": "Failed attempts (current run)",
               "queryType": 0,

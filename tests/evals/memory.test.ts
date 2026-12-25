@@ -162,6 +162,12 @@ describe('regressions found in real use', () => {
     const result = await later.memory.lookup(later.actor, 'office', 2, { mode: 'fast' });
     expect(result.claims).toHaveLength(2);
     expect(result.conflicts).toEqual([]);
+    // A historical value still overlaps a current one that started before it ended.
+    const past = await syntheticVault();
+    const dublin = await past.fact('I lived in Dublin until mid-2022.', 'residence', 'Dublin', { valid_from: '2015-01-01' });
+    await past.fact('I have lived in Cork since 2021.', 'residence', 'Cork', { valid_from: '2021-01-01' });
+    await past.tx.set('claims', dublin.id, { status: 'historical', valid_to: '2022-06-30' });
+    expect((await past.memory.lookup(past.actor, 'residence', 2, { mode: 'fast' }) as any).conflicts).toEqual(['Multiple values for residence. Check dates and qualifiers before use.']);
   });
 
   it("answers relative to the user's local date, not the UTC date", async () => {

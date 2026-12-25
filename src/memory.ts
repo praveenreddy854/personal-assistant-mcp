@@ -562,7 +562,8 @@ export class MemoryService {
       const lines=claims.map(c=>summaries.get(c.id)??describe(c,entities.find(e=>e.id===c.object_id)?.name));
       // Values conflict when they share a predicate and qualifiers and their validity periods
       // overlap. List items that differ by qualifier (medication 1 and 2) or by period do not.
-      const active=claims.filter(c=>c.status==='active'),slot=(c:typeof active[number])=>json([c.predicate,c.qualifiers??{}]);
+      // Historical claims are returned too (e.g. for as_of), so they take part.
+      const active=claims.filter(c=>c.status==='active'||c.status==='historical'),slot=(c:typeof active[number])=>json([c.predicate,c.qualifiers??{}]);
       const overlap=(a:typeof active[number],b:typeof active[number])=>(!a.valid_from||!b.valid_to||a.valid_from<b.valid_to)&&(!b.valid_from||!a.valid_to||b.valid_from<a.valid_to);
       const clashing=active.filter((a,i)=>active.some((b,j)=>j>i&&slot(a)===slot(b)&&json(a.value??a.object_id)!==json(b.value??b.object_id)&&overlap(a,b)));
       for(const p of unique(clashing.map(c=>c.predicate)))conflicts.push(`Multiple values for ${p}. Check dates and qualifiers before use.`);
