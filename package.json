@@ -36,7 +36,7 @@
     "@azure/cosmos": "^4.10.2",
     "@azure/identity": "^4.13.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
-    "applicationinsights": "^3.17.1",
+    "applicationinsights": "3.17.0",
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
     "jose": "^6.1.3",

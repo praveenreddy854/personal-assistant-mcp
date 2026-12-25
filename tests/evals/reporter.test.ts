@@ -25,3 +25,13 @@ it('counts a file that failed during setup, and unhandled errors, as failed case
     expect.objectContaining({ suite: 'run', case: '(unhandled error)', state: 'failed' })]);
   expect(items.find(i => i.name === 'eval.run')!.measurements).toMatchObject({ cases: 3, passed: 1, failed: 2 });
 });
+
+it('keeps reporting locally when Application Insights cannot start', async () => {
+  vi.stubEnv('EVAL_TELEMETRY', 'true');
+  vi.spyOn(telemetry, 'start').mockRejectedValue(Error('resource lookup timed out'));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}), event = vi.spyOn(telemetry, 'event');
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  await expect(new EvalReporter().onTestRunEnd([] as never)).resolves.toBeUndefined();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('continuing without telemetry'));
+  expect(event).not.toHaveBeenCalled();
+});

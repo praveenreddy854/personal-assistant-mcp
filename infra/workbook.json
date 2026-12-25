@@ -749,7 +749,7 @@
                   "label": "Baseline run",
                   "type": 2,
                   "isRequired": true,
-                  "query": "customEvents\n| where name == 'eval.retrieval'\n| summarize t = max(timestamp), sha = take_any(tostring(customDimensions.git_sha)), dirty = take_any(tostring(customDimensions.git_dirty)),\n    label = take_any(tostring(customDimensions.label)) by run = tostring(customDimensions.run_id)\n| order by t desc\n| extend rn = row_number()\n| project value = run, label = strcat(format_datetime(t, 'yyyy-MM-dd HH:mm'), ' · ', sha, iff(dirty == 'true', '+dirty', ''), iff(isempty(label), '', strcat(' · ', label))), selected = rn == 2",
+                  "query": "customEvents\n| where name == 'eval.retrieval' and tostring(customDimensions.run_id) != '{RCurrent}'\n| summarize t = max(timestamp), sha = take_any(tostring(customDimensions.git_sha)), dirty = take_any(tostring(customDimensions.git_dirty)),\n    label = take_any(tostring(customDimensions.label)) by run = tostring(customDimensions.run_id)\n| order by t desc\n| extend rn = row_number()\n| project value = run, label = strcat(format_datetime(t, 'yyyy-MM-dd HH:mm'), ' · ', sha, iff(dirty == 'true', '+dirty', ''), iff(isempty(label), '', strcat(' · ', label))), selected = rn == 1",
                   "typeSettings": {
                     "showDefault": false
                   },
@@ -1117,7 +1117,7 @@
                   "label": "Baseline run",
                   "type": 2,
                   "isRequired": true,
-                  "query": "customEvents\n| where name == 'eval.agent'\n| summarize t = max(timestamp), sha = take_any(tostring(customDimensions.git_sha)), dirty = take_any(tostring(customDimensions.git_dirty)),\n    label = take_any(tostring(customDimensions.label)) by run = tostring(customDimensions.run_id)\n| order by t desc\n| extend rn = row_number()\n| project value = run, label = strcat(format_datetime(t, 'yyyy-MM-dd HH:mm'), ' · ', sha, iff(dirty == 'true', '+dirty', ''), iff(isempty(label), '', strcat(' · ', label))), selected = rn == 2",
+                  "query": "customEvents\n| where name == 'eval.agent' and tostring(customDimensions.run_id) != '{ACurrent}'\n| summarize t = max(timestamp), sha = take_any(tostring(customDimensions.git_sha)), dirty = take_any(tostring(customDimensions.git_dirty)),\n    label = take_any(tostring(customDimensions.label)) by run = tostring(customDimensions.run_id)\n| order by t desc\n| extend rn = row_number()\n| project value = run, label = strcat(format_datetime(t, 'yyyy-MM-dd HH:mm'), ' · ', sha, iff(dirty == 'true', '+dirty', ''), iff(isempty(label), '', strcat(' · ', label))), selected = rn == 1",
                   "typeSettings": {
                     "showDefault": false
                   },

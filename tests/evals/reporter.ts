@@ -2,7 +2,7 @@ import 'dotenv/config';
 import type { Reporter, TestModule } from 'vitest/node';
 import { telemetry } from '../../src/telemetry.js';
 import type { EvalRecord } from './record.js';
-import { runMetadata, suiteOf, telemetryOptions } from './setup-options.js';
+import { runMetadata, startTelemetry, suiteOf } from './setup-options.js';
 
 /** Sends one eval.case per test and one eval.run summary to Application Insights. */
 export default class EvalReporter implements Reporter {
@@ -10,8 +10,8 @@ export default class EvalReporter implements Reporter {
   onTestRunStart() { this.started = Date.now(); }
   async onTestRunEnd(modules: ReadonlyArray<TestModule>, unhandled: ReadonlyArray<{ message?: string }> = []) {
     if (process.env.EVAL_TELEMETRY === 'false') return;
-    await telemetry.start(telemetryOptions());
-    if (!telemetry.enabled) { console.log('[eval] Application Insights is not configured; results were not sent.'); return; }
+    await startTelemetry();
+    if (!telemetry.enabled) { console.log('[eval] Application Insights is not configured or unavailable; results were not sent.'); return; }
     const run = {
       ...runMetadata(),
       chat_deployment: process.env.AZURE_OPENAI_CHAT_DEPLOYMENT, embedding_deployment: process.env.AZURE_OPENAI_EMBEDDING_DEPLOYMENT,
